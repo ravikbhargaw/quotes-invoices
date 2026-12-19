@@ -375,6 +375,56 @@ export default function App() {
     activeQuote.quoteDiscountPct
   ]);
 
+  // Quick formatting helper for description textareas (bullets, numbered list, bold)
+  const applyTextFormat = (textareaId, currentVal, onChangeVal, mode) => {
+    const el = document.getElementById(textareaId);
+    const value = currentVal || '';
+    const start = el ? el.selectionStart : value.length;
+    const end = el ? el.selectionEnd : value.length;
+    const selected = value.slice(start, end);
+
+    let nextValue = value;
+    let nextCursorStart = start;
+    let nextCursorEnd = end;
+
+    if (mode === 'bold') {
+      const inner = selected || 'bold text';
+      const replacement = `**${inner}**`;
+      nextValue = value.slice(0, start) + replacement + value.slice(end);
+      nextCursorStart = start + 2;
+      nextCursorEnd = start + 2 + inner.length;
+    } else if (mode === 'bullet' || mode === 'number') {
+      if (selected) {
+        const lines = selected.split('\n');
+        const formatted = lines
+          .map((line, i) => {
+            const clean = line.replace(/^\s*(?:[•◦▪●\-*–—]|\d+[.)])\s+/, '');
+            if (!clean.trim()) return line;
+            return mode === 'bullet' ? `• ${clean}` : `${i + 1}. ${clean}`;
+          })
+          .join('\n');
+        nextValue = value.slice(0, start) + formatted + value.slice(end);
+        nextCursorStart = start;
+        nextCursorEnd = start + formatted.length;
+      } else {
+        const prefix = start > 0 && value[start - 1] !== '\n' ? '\n' : '';
+        const marker = mode === 'bullet' ? '• ' : '1. ';
+        const insertText = `${prefix}${marker}`;
+        nextValue = value.slice(0, start) + insertText + value.slice(end);
+        nextCursorStart = start + insertText.length;
+        nextCursorEnd = nextCursorStart;
+      }
+    }
+
+    onChangeVal(nextValue);
+    if (el) {
+      requestAnimationFrame(() => {
+        el.focus();
+        el.setSelectionRange(nextCursorStart, nextCursorEnd);
+      });
+    }
+  };
+
   // Active Quote Field Changer
   const updateQuoteField = (field, val) => {
     if (previewQuote) {
@@ -2343,7 +2393,7 @@ Quote:
               </div>
 
               {/* Card 3: Executive Summary (AI) */}
-              <div className="bg-white border border-[var(--ui-border)] p-4 rounded-xl space-y-3 shadow-sm text-left">
+              <div className="bg-white border border-[var(--ui-border)] p-4 rounded-xl space-y-2.5 shadow-sm text-left">
                 <div className="flex justify-between items-center mb-1">
                   <label className="input-label mb-0" style={{ fontSize: '10px', fontWeight: '800', color: 'var(--ui-text-muted)', textTransform: 'uppercase', letterSpacing: '0.02em' }}>Executive Summary</label>
                   <button
@@ -2363,14 +2413,43 @@ Quote:
                     {generatingSummary ? 'Generating...' : '✨ AI Generate'}
                   </button>
                 </div>
+                <div style={{ display: 'flex', gap: '4px', alignItems: 'center', flexWrap: 'wrap' }}>
+                  {[
+                    { mode: 'bullet', label: '• Bullet' },
+                    { mode: 'number', label: '1. List' },
+                    { mode: 'bold', label: 'B Bold' }
+                  ].map((fmt) => (
+                    <button
+                      key={fmt.mode}
+                      type="button"
+                      onClick={() => applyTextFormat('execSummaryInput', activeQuote.desc, (v) => updateQuoteField('desc', v), fmt.mode)}
+                      style={{
+                        fontSize: '10px',
+                        fontWeight: fmt.mode === 'bold' ? '800' : '600',
+                        padding: '3px 8px',
+                        borderRadius: '5px',
+                        border: '1px solid var(--ui-border)',
+                        background: '#FAF9F6',
+                        color: '#3C4A6B',
+                        cursor: 'pointer'
+                      }}
+                    >
+                      {fmt.label}
+                    </button>
+                  ))}
+                </div>
                 <textarea
-                  rows="3"
+                  id="execSummaryInput"
+                  rows="5"
                   value={activeQuote.desc || ''}
                   onChange={(e) => updateQuoteField('desc', e.target.value)}
-                  placeholder="Summarize the scope of work..."
-                  className="input-field font-sans resize-none h-16"
-                  style={{ padding: '8px 10px', fontSize: '11.5px' }}
+                  placeholder="Summarize the scope of work... Paste paragraphs, blank lines, • / - bullets, 1. lists, or **bold** text."
+                  className="input-field font-sans"
+                  style={{ padding: '8px 10px', fontSize: '11.5px', lineHeight: '1.5', minHeight: '110px', resize: 'vertical' }}
                 />
+                <span style={{ fontSize: '9.5px', color: 'var(--ui-text-muted)', display: 'block' }}>
+                  Preserves paragraphs, line gaps, bullets (• / - / *), numbered lists &amp; **bold** in Preview and PDF.
+                </span>
               </div>
 
               {/* Items List Section */}
@@ -2515,13 +2594,44 @@ Quote:
                         </div>
 
                         <div className="form-group mb-2">
-                          <label className="input-label" style={{ fontSize: '8px', marginBottom: '3px' }}>Short Description</label>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+                            <label className="input-label" style={{ fontSize: '8px', marginBottom: 0 }}>Short Description</label>
+                            <div style={{ display: 'flex', gap: '3px' }}>
+                              {[
+                                { mode: 'bullet', label: '•' },
+                                { mode: 'number', label: '1.' },
+                                { mode: 'bold', label: 'B' }
+                              ].map((fmt) => (
+                                <button
+                                  key={fmt.mode}
+                                  type="button"
+                                  title={fmt.mode === 'bullet' ? 'Insert bullet' : fmt.mode === 'number' ? 'Insert numbered list' : 'Bold (**text**)'}
+                                  onClick={() => applyTextFormat(`itemDescInput_${idx}`, item.desc, (v) => handleUpdateItem(idx, 'desc', v), fmt.mode)}
+                                  style={{
+                                    fontSize: '9.5px',
+                                    fontWeight: fmt.mode === 'bold' ? '800' : '600',
+                                    padding: '1px 6px',
+                                    borderRadius: '4px',
+                                    border: '1px solid var(--ui-border)',
+                                    background: '#FAF9F6',
+                                    color: '#3C4A6B',
+                                    cursor: 'pointer',
+                                    lineHeight: '14px'
+                                  }}
+                                >
+                                  {fmt.label}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
                           <textarea 
-                            rows="2"
+                            id={`itemDescInput_${idx}`}
+                            rows="3"
                             value={item.desc}
                             onChange={(e) => handleUpdateItem(idx, 'desc', e.target.value)}
-                            className="input-field font-sans resize-none h-14"
-                            style={{ padding: '6px 10px', fontSize: '11px' }}
+                            placeholder="Paste text, line gaps, • / - bullets, or **bold**..."
+                            className="input-field font-sans"
+                            style={{ padding: '6px 10px', fontSize: '11px', lineHeight: '1.5', minHeight: '72px', resize: 'vertical' }}
                           />
                         </div>
 

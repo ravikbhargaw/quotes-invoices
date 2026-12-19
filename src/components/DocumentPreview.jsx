@@ -1,5 +1,141 @@
 import React from 'react';
 
+// Renders pasted plain/markdown text safely with paragraphs, line gaps, bullets, numbered lists & **bold**
+const renderInlineBold = (text, keyPrefix) => {
+  const parts = String(text).split(/(\*\*[^*]+\*\*)/g);
+  return parts.map((part, i) => {
+    if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+      return <strong key={`${keyPrefix}-b-${i}`} style={{ fontWeight: 700, color: '#12213F' }}>{part.slice(2, -2)}</strong>;
+    }
+    return part;
+  });
+};
+
+function FormattedText({ text, fontSize = '12.5px', color = '#3C4A6B', lineHeight = 1.6, blockGap = '8px' }) {
+  if (!text || !String(text).trim()) return null;
+
+  const lines = String(text).replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+  const blocks = [];
+  let current = null;
+
+  const flush = () => {
+    if (current) {
+      blocks.push(current);
+      current = null;
+    }
+  };
+
+  for (const rawLine of lines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed) {
+      flush();
+      continue;
+    }
+
+    const bulletMatch = rawLine.match(/^\s*[•◦▪●\-*–—]\s+(.+)$/);
+    const orderedMatch = rawLine.match(/^\s*(\d+)[.)]\s+(.+)$/);
+
+    if (bulletMatch) {
+      if (!current || current.type !== 'ul') {
+        flush();
+        current = { type: 'ul', items: [] };
+      }
+      current.items.push(bulletMatch[1]);
+    } else if (orderedMatch) {
+      if (!current || current.type !== 'ol') {
+        flush();
+        current = { type: 'ol', items: [] };
+      }
+      current.items.push(orderedMatch[2]);
+    } else {
+      if (!current || current.type !== 'p') {
+        flush();
+        current = { type: 'p', lines: [] };
+      }
+      current.lines.push(trimmed);
+    }
+  }
+  flush();
+
+  return (
+    <div style={{ fontFamily: 'Inter, sans-serif', fontSize, color, lineHeight, wordBreak: 'break-word' }}>
+      {blocks.map((block, bIdx) => {
+        const isLast = bIdx === blocks.length - 1;
+        const marginBottom = isLast ? 0 : blockGap;
+
+        if (block.type === 'ul') {
+          return (
+            <ul
+              key={bIdx}
+              style={{
+                listStyleType: 'disc',
+                paddingLeft: '18px',
+                marginTop: 0,
+                marginRight: 0,
+                marginBottom,
+                marginLeft: 0
+              }}
+            >
+              {block.items.map((item, iIdx) => (
+                <li
+                  key={iIdx}
+                  style={{
+                    marginBottom: iIdx === block.items.length - 1 ? 0 : '3px',
+                    paddingLeft: '2px',
+                    display: 'list-item'
+                  }}
+                >
+                  {renderInlineBold(item, `${bIdx}-${iIdx}`)}
+                </li>
+              ))}
+            </ul>
+          );
+        }
+
+        if (block.type === 'ol') {
+          return (
+            <ol
+              key={bIdx}
+              style={{
+                listStyleType: 'decimal',
+                paddingLeft: '20px',
+                marginTop: 0,
+                marginRight: 0,
+                marginBottom,
+                marginLeft: 0
+              }}
+            >
+              {block.items.map((item, iIdx) => (
+                <li
+                  key={iIdx}
+                  style={{
+                    marginBottom: iIdx === block.items.length - 1 ? 0 : '3px',
+                    paddingLeft: '2px',
+                    display: 'list-item'
+                  }}
+                >
+                  {renderInlineBold(item, `${bIdx}-${iIdx}`)}
+                </li>
+              ))}
+            </ol>
+          );
+        }
+
+        return (
+          <p key={bIdx} style={{ margin: 0, marginBottom }}>
+            {block.lines.map((line, lIdx) => (
+              <React.Fragment key={lIdx}>
+                {lIdx > 0 && <br />}
+                {renderInlineBold(line, `${bIdx}-${lIdx}`)}
+              </React.Fragment>
+            ))}
+          </p>
+        );
+      })}
+    </div>
+  );
+}
+
 export default function DocumentPreview({ quote, settings }) {
   if (!quote) return null;
 
@@ -340,9 +476,7 @@ export default function DocumentPreview({ quote, settings }) {
             <h2 style={sectionHeadingStyle}>
               Executive Summary
             </h2>
-            <p style={{ fontFamily: 'Inter, sans-serif', fontSize: '12.5px', color: colors.inkSoft, lineHeight: '1.6', margin: 0 }}>
-              {quote.desc}
-            </p>
+            <FormattedText text={quote.desc} fontSize="12.5px" color={colors.inkSoft} lineHeight={1.6} blockGap="8px" />
           </div>
         </div>
       )}
@@ -486,9 +620,9 @@ export default function DocumentPreview({ quote, settings }) {
 
                   {/* Description / Hardware */}
                   {item.desc && (
-                    <p style={{ fontSize: '11px', color: colors.inkSoft, margin: '0 0 6px 0', lineHeight: 1.5 }}>
-                      {item.desc}
-                    </p>
+                    <div style={{ margin: '0 0 6px 0' }}>
+                      <FormattedText text={item.desc} fontSize="11px" color={colors.inkSoft} lineHeight={1.5} blockGap="6px" />
+                    </div>
                   )}
                   {item.hardware && (
                     <div style={{ fontSize: '11px', color: colors.inkSoft, margin: '0 0 6px 0', lineHeight: 1.5 }}>
