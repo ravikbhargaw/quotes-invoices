@@ -1,10 +1,62 @@
 import { createClient } from '@supabase/supabase-js';
 
-const SETTINGS_VERSION = 5;
+const SETTINGS_VERSION = 6;
+
+export const DEFAULT_SUPABASE_URL = 'https://jdgvnznerrbhukmypxvq.supabase.co';
+export const DEFAULT_SUPABASE_ANON_KEY = 'sb_publishable_pQRwQ3uY21s8fcPvXs40wg_FmwZ3dbk';
+
+export const TABLES = {
+  quotes: 'ai_quotes',
+  clients: 'ai_clients',
+  settings: 'ai_settings'
+};
 
 const isUUID = (str) => {
   if (!str) return false;
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(str);
+};
+
+// Whitelist DB columns so internal/UI properties never break Supabase inserts/updates
+const sanitizeClientForDb = (client) => ({
+  name: client.name || '',
+  company: client.company || null,
+  gstin: client.gstin || null,
+  email: client.email || null,
+  phone: client.phone || null,
+  address: client.address || null
+});
+
+const sanitizeQuoteForDb = (quote, clientIdOverride = undefined) => {
+  const rawClientId = clientIdOverride !== undefined ? clientIdOverride : quote.client_id;
+  const rawDiscount = quote.quote_discount_pct !== undefined
+    ? quote.quote_discount_pct
+    : quote.quoteDiscountPct;
+  return {
+    quote_number: quote.quote_number || quote.estimate_no || 'MEA-' + new Date().getFullYear() + '-0001',
+    client_id: isUUID(rawClientId) ? rawClientId : null,
+    client_name: quote.client_name || '',
+    gstin: quote.gstin || null,
+    date: quote.date || new Date().toISOString().split('T')[0],
+    validity: quote.validity || '15 Days',
+    reference: quote.reference || null,
+    status: quote.status || 'Draft',
+    format: quote.format || 'proposal',
+    items: Array.isArray(quote.items) ? quote.items : [],
+    payment_schedule: Array.isArray(quote.payment_schedule)
+      ? quote.payment_schedule
+      : (Array.isArray(quote.paymentSchedule) ? quote.paymentSchedule : []),
+    timeline_steps: Array.isArray(quote.timeline_steps)
+      ? quote.timeline_steps
+      : (Array.isArray(quote.timelineSteps) ? quote.timelineSteps : []),
+    notes: Array.isArray(quote.notes) ? quote.notes : [],
+    terms: Array.isArray(quote.terms) ? quote.terms : [],
+    adjustment: parseFloat(quote.adjustment) || 0,
+    quote_discount_pct: parseFloat(rawDiscount) || 0,
+    subtotal: parseFloat(quote.subtotal) || 0,
+    tax: parseFloat(quote.tax) || 0,
+    total: parseFloat(quote.total) || 0,
+    desc: quote.desc || null
+  };
 };
 
 // Default settings object
@@ -15,8 +67,8 @@ const DEFAULT_SETTINGS = {
   anthropicApiKey: '',
   xaiApiKey: '',
   selectedModel: 'gemini-2.5-flash',
-  supabaseUrl: 'https://xleyhzqnuptxndzdqrae.supabase.co',
-  supabaseAnonKey: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InhsZXloenFudXB0eG5kemRxcmFlIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODMxNjM3MTMsImV4cCI6MjA5ODczOTcxM30.v8PGnenU6ND5dwAzPekcroRS9HXKMlP2YHKn8DkmIJE',
+  supabaseUrl: DEFAULT_SUPABASE_URL,
+  supabaseAnonKey: DEFAULT_SUPABASE_ANON_KEY,
   serviceRoleKey: '',
   companyLogo: null, // Base64 image
   bankDetails: {
@@ -105,6 +157,27 @@ export function getCachedSettingsSync() {
       cachedSettings = DEFAULT_SETTINGS;
     } else {
       let parsed = JSON.parse(saved);
+      const storedVersion = parsed?._version || 0;
+      if (storedVersion < SETTINGS_VERSION) {
+        parsed = {
+          ...DEFAULT_SETTINGS,
+          ...parsed,
+          _version: SETTINGS_VERSION,
+          supabaseUrl: DEFAULT_SETTINGS.supabaseUrl,
+          supabaseAnonKey: DEFAULT_SETTINGS.supabaseAnonKey
+        };
+        try {
+          localStorage.setItem('meaven_settings', JSON.stringify(parsed));
+        } catch (err) {}
+      }
+      // Also force-migrate away from the deleted legacy Supabase project URL
+      if (parsed.supabaseUrl && parsed.supabaseUrl.includes('xleyhzqnuptxndzdqrae.supabase.co')) {
+        parsed.supabaseUrl = DEFAULT_SETTINGS.supabaseUrl;
+        parsed.supabaseAnonKey = DEFAULT_SETTINGS.supabaseAnonKey;
+        try {
+          localStorage.setItem('meaven_settings', JSON.stringify(parsed));
+        } catch (err) {}
+      }
       // Filter out any "attached images" references permanently
       if (parsed.notes) {
         parsed.notes = parsed.notes.filter(note => !note.toLowerCase().includes('attached') && !note.toLowerCase().includes('image'));
@@ -172,7 +245,7 @@ export async function getSettings() {
       const { data: { user } } = await supabase.auth.getUser();
       if (user) {
         const { data, error } = await supabase
-          .from('settings')
+          .from(TABLES.settings)
           .select('*')
           .eq('id', '00000000-0000-0000-0000-000000000000')
           .maybeSingle();
@@ -238,7 +311,7 @@ export async function saveSettings(settings) {
       if (user) {
         const dbPayload = mapAppSettingsToDb(settings);
         const { error } = await supabase
-          .from('settings')
+          .from(TABLES.settings)
           .upsert(dbPayload);
         if (error) throw error;
       }
@@ -286,7 +359,7 @@ export async function testSupabaseConnection(url, key) {
       return { success: false, message: 'Please provide both Supabase URL and Anon Key.' };
     }
     const client = createClient(url.trim(), key.trim());
-    const { error } = await client.from('quotes').select('id').limit(1);
+    const { error } = await client.from(TABLES.quotes).select('id').limit(1);
     if (error) {
       const isFetchErr = error.message?.toLowerCase().includes('failed to fetch') || error.message?.toLowerCase().includes('fetch failed');
       if (isFetchErr) {
@@ -352,7 +425,7 @@ export async function getClients() {
   if (supabase) {
     try {
       const { data, error } = await supabase
-        .from('clients')
+        .from(TABLES.clients)
         .select('*')
         .order('name', { ascending: true });
       if (error) throw error;
@@ -375,21 +448,20 @@ export async function getClients() {
 // Save Client (Create or Update)
 export async function saveClient(client) {
   const supabase = getSupabase();
-  if (supabase) {
+  if (supabase && localStorage.getItem('meaven_offline_mode') !== 'true') {
     try {
-      if (client.id && isUUID(client.id)) { // UUID
-        const { _isLocalFallback, ...cleanClient } = client;
+      const cleanClient = sanitizeClientForDb(client);
+      if (client.id && isUUID(client.id)) {
         const { data, error } = await supabase
-          .from('clients')
+          .from(TABLES.clients)
           .update(cleanClient)
           .eq('id', client.id)
           .select();
         if (error) throw error;
         return data[0];
       } else {
-        const { id, _isLocalFallback, ...cleanClient } = client; // Let Supabase gen UUID
         const { data, error } = await supabase
-          .from('clients')
+          .from(TABLES.clients)
           .insert(cleanClient)
           .select();
         if (error) throw error;
@@ -425,7 +497,7 @@ export async function deleteClient(id) {
   const supabase = getSupabase();
   if (supabase) {
     try {
-      const { error } = await supabase.from('clients').delete().eq('id', id);
+      const { error } = await supabase.from(TABLES.clients).delete().eq('id', id);
       if (error) throw error;
       return true;
     } catch (e) {
@@ -501,7 +573,7 @@ export async function getQuotes() {
   if (supabase) {
     try {
       const { data, error } = await supabase
-        .from('quotes')
+        .from(TABLES.quotes)
         .select('*')
         .order('created_at', { ascending: false });
       if (error) throw error;
@@ -537,63 +609,79 @@ export async function getQuotes() {
 // Save Quote (Create or Update)
 export async function saveQuote(quote) {
   const supabase = getSupabase();
-  if (supabase) {
+  const isOffline = localStorage.getItem('meaven_offline_mode') === 'true';
+  let syncErrorMsg = null;
+
+  if (supabase && !isOffline) {
     try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session) {
+        throw new Error('Not signed in to Supabase. Please log in to sync quotes to the cloud.');
+      }
+
+      const cleanQuote = sanitizeQuoteForDb(quote);
       let data, error;
-      if (quote.id && isUUID(quote.id)) { // UUID
-        const { _isLocalFallback, ...cleanQuote } = quote;
+      if (quote.id && isUUID(quote.id)) {
         const res = await supabase
-          .from('quotes')
+          .from(TABLES.quotes)
           .update(cleanQuote)
           .eq('id', quote.id)
           .select();
         data = res.data;
         error = res.error;
       } else {
-        const { id, _isLocalFallback, ...newQuote } = quote; // Let Supabase gen UUID
         const res = await supabase
-          .from('quotes')
-          .insert(newQuote)
+          .from(TABLES.quotes)
+          .insert(cleanQuote)
           .select();
         data = res.data;
         error = res.error;
       }
 
       if (error) {
-        // If save failed because of a missing column, strip non-DB fields and retry
+        // Fallback retry if quote_discount_pct or desc column is missing in a custom schema
         if (error.code === 'PGRST204' || error.message?.includes('column')) {
           console.warn('Supabase save failed due to missing column schema mismatch, retrying with sanitized quote...', error);
-          const { quote_discount_pct, quoteDiscountPct, desc, _isLocalFallback, ...sanitized } = quote;
-          
+          const { quote_discount_pct, desc, ...sanitized } = cleanQuote;
+
           if (quote.id && isUUID(quote.id)) {
             const retryRes = await supabase
-              .from('quotes')
+              .from(TABLES.quotes)
               .update(sanitized)
               .eq('id', quote.id)
               .select();
             if (retryRes.error) throw retryRes.error;
+            if (!retryRes.data?.[0]) throw new Error('Update returned no rows (check login/RLS policy).');
             return retryRes.data[0];
           } else {
-            const { id, ...sanitizedNew } = sanitized;
             const retryRes = await supabase
-              .from('quotes')
-              .insert(sanitizedNew)
+              .from(TABLES.quotes)
+              .insert(sanitized)
               .select();
             if (retryRes.error) throw retryRes.error;
+            if (!retryRes.data?.[0]) throw new Error('Insert returned no rows (check login/RLS policy).');
             return retryRes.data[0];
           }
         }
         throw error;
       }
+      if (!data?.[0]) {
+        throw new Error('Cloud save returned no data. Check your login session and table permissions.');
+      }
       return data[0];
     } catch (e) {
+      syncErrorMsg = e.message || String(e);
       console.error('Failed to save quote to Supabase, falling back to local', e);
     }
+  } else if (isOffline) {
+    syncErrorMsg = 'App is currently in Offline Mode.';
+  } else {
+    syncErrorMsg = 'Supabase URL / Publishable Key is not configured.';
   }
 
   // Local storage fallback
   const quotes = getLocalQuotes();
-  const fallbackQuote = { ...quote, _isLocalFallback: true };
+  const fallbackQuote = { ...quote, _isLocalFallback: true, _synced: false };
   if (quote.id) {
     const idx = quotes.findIndex(q => q.id === quote.id);
     if (idx !== -1) {
@@ -608,7 +696,7 @@ export async function saveQuote(quote) {
     quotes.push(fallbackQuote);
   }
   saveLocalQuotes(quotes);
-  return fallbackQuote;
+  return { ...fallbackQuote, _syncError: syncErrorMsg };
 }
 
 // Delete Quote
@@ -616,7 +704,7 @@ export async function deleteQuote(id) {
   const supabase = getSupabase();
   if (supabase) {
     try {
-      const { error } = await supabase.from('quotes').delete().eq('id', id);
+      const { error } = await supabase.from(TABLES.quotes).delete().eq('id', id);
       if (error) throw error;
       return true;
     } catch (e) {
@@ -633,6 +721,14 @@ export async function deleteQuote(id) {
 export async function syncLocalDataToCloud() {
   const supabase = getSupabase();
   if (!supabase) return { success: false, message: 'Supabase is not connected' };
+  if (localStorage.getItem('meaven_offline_mode') === 'true') {
+    return { success: false, message: 'App is in Offline Mode' };
+  }
+
+  const { data: { session } } = await supabase.auth.getSession();
+  if (!session) {
+    return { success: false, message: 'Please sign in to sync local data to the cloud.' };
+  }
 
   let syncErrors = [];
 
@@ -640,66 +736,125 @@ export async function syncLocalDataToCloud() {
     const localClients = getLocalClients();
     const localQuotes = getLocalQuotes();
 
+    // Fetch existing cloud identifiers to avoid creating duplicates
+    const [{ data: existingCloudClients }, { data: existingCloudQuotes }] = await Promise.all([
+      supabase.from(TABLES.clients).select('id, name'),
+      supabase.from(TABLES.quotes).select('id, quote_number')
+    ]);
+    const cloudClientById = new Set((existingCloudClients || []).map(c => c.id));
+    const cloudClientByName = new Map((existingCloudClients || []).map(c => [(c.name || '').toLowerCase(), c.id]));
+    const cloudQuoteById = new Set((existingCloudQuotes || []).map(q => q.id));
+    const cloudQuoteByNum = new Map((existingCloudQuotes || []).map(q => [q.quote_number, q.id]));
+
     let clientMapping = {}; // local_id -> supabase_uuid
+    let clientsChanged = false;
+    let quotesChanged = false;
 
     // Sync Clients
     for (const c of localClients) {
-      if (c._synced) continue;
+      if (c._synced && isUUID(c.id)) continue;
+      if (isUUID(c.id) && cloudClientById.has(c.id)) {
+        c._synced = true;
+        c._isLocalFallback = false;
+        clientsChanged = true;
+        continue;
+      }
+      const existingNameId = c.name ? cloudClientByName.get(c.name.toLowerCase()) : null;
+      if (existingNameId) {
+        clientMapping[c.id] = existingNameId;
+        c.id = existingNameId;
+        c._synced = true;
+        c._isLocalFallback = false;
+        clientsChanged = true;
+        continue;
+      }
       try {
-        const { id, created_at, updated_at, _isLocalFallback, _synced, ...cleanClient } = c;
-        const { data, error } = await supabase.from('clients').insert(cleanClient).select();
+        const cleanClient = sanitizeClientForDb(c);
+        const { data, error } = await supabase.from(TABLES.clients).insert(cleanClient).select();
         if (error) throw error;
         if (data && data[0]) {
-          clientMapping[id] = data[0].id;
+          clientMapping[c.id] = data[0].id;
+          c.id = data[0].id;
           c._synced = true;
-          saveLocalClients(localClients);
+          c._isLocalFallback = false;
+          clientsChanged = true;
         }
       } catch (err) {
         console.error('Failed to sync client during loop:', c, err);
         syncErrors.push(`Client "${c.name || c.id}": ${err.message || err}`);
       }
     }
+    if (clientsChanged) saveLocalClients(localClients);
 
     // Sync Quotes
     for (const q of localQuotes) {
-      if (q._synced) continue;
+      if (q._synced && isUUID(q.id)) continue;
+      if (isUUID(q.id) && cloudQuoteById.has(q.id)) {
+        q._synced = true;
+        q._isLocalFallback = false;
+        quotesChanged = true;
+        continue;
+      }
+      const existingQuoteId = q.quote_number ? cloudQuoteByNum.get(q.quote_number) : null;
+      if (existingQuoteId) {
+        q.id = existingQuoteId;
+        q._synced = true;
+        q._isLocalFallback = false;
+        quotesChanged = true;
+        continue;
+      }
       try {
-        const { id, created_at, updated_at, _isLocalFallback, _synced, ...cleanQuote } = q;
-        if (cleanQuote.client_id && clientMapping[cleanQuote.client_id]) {
-          cleanQuote.client_id = clientMapping[cleanQuote.client_id];
-        } else if (!isUUID(cleanQuote.client_id)) {
-          cleanQuote.client_id = null;
-        }
-        
-        let { error } = await supabase.from('quotes').insert(cleanQuote);
+        const mappedClientId = (q.client_id && clientMapping[q.client_id])
+          ? clientMapping[q.client_id]
+          : (isUUID(q.client_id) ? q.client_id : null);
+        const cleanQuote = sanitizeQuoteForDb(q, mappedClientId);
+
+        let { data, error } = await supabase.from(TABLES.quotes).insert(cleanQuote).select();
         if (error && (error.code === 'PGRST204' || error.message?.includes('column'))) {
           console.warn('Sync insert failed due to missing column schema mismatch, retrying with sanitized quote...');
-          const { quote_discount_pct, quoteDiscountPct, desc, _isLocalFallback, ...sanitized } = cleanQuote;
-          const retryRes = await supabase.from('quotes').insert(sanitized);
+          const { quote_discount_pct, desc, ...sanitized } = cleanQuote;
+          const retryRes = await supabase.from(TABLES.quotes).insert(sanitized).select();
+          data = retryRes.data;
           error = retryRes.error;
         }
         if (error) throw error;
-        
+
+        if (data && data[0]) {
+          q.id = data[0].id;
+        }
         q._synced = true;
-        saveLocalQuotes(localQuotes);
+        q._isLocalFallback = false;
+        quotesChanged = true;
       } catch (err) {
         console.error('Failed to sync quote during loop:', q, err);
         syncErrors.push(`Quote "${q.quote_number || q.id}": ${err.message || err}`);
       }
     }
+    if (quotesChanged) saveLocalQuotes(localQuotes);
 
     if (syncErrors.length > 0) {
-      return { 
-        success: false, 
-        message: `Sync completed with errors:\n- ${syncErrors.join('\n- ')}` 
+      return {
+        success: false,
+        message: `Sync completed with errors:\n- ${syncErrors.join('\n- ')}`
       };
     }
 
-    return { success: true, message: `Synced local data successfully.` };
+    return { success: true, message: 'Synced local data successfully.' };
   } catch (e) {
     console.error('Sync failed:', e);
     return { success: false, message: e.message };
   }
+}
+
+// Export local browser quotes & clients as a JSON backup object
+export function exportLocalDataBackup() {
+  const quotes = getLocalQuotes();
+  const clients = getLocalClients();
+  return {
+    exported_at: new Date().toISOString(),
+    quotes,
+    clients
+  };
 }
 
 // Emergency Restore All Data Backup from localStorage

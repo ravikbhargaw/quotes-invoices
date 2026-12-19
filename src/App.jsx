@@ -261,13 +261,21 @@ export default function App() {
     const isConn = !!supabase;
     setDbConnected(isConn);
 
-    if (isConn) {
+    const offlineActive = localStorage.getItem('meaven_offline_mode') === 'true';
+
+    if (isConn && !offlineActive) {
       try {
-        const localQuotes = JSON.parse(localStorage.getItem('meaven_quotes') || '[]');
-        const localClients = JSON.parse(localStorage.getItem('meaven_clients') || '[]');
-        if (localQuotes.length > 0 || localClients.length > 0) {
-          console.log(`Auto-syncing ${localQuotes.length} local quotes and ${localClients.length} local clients...`);
-          await syncLocalDataToCloud();
+        const { data: { session: activeSession } } = await supabase.auth.getSession();
+        if (activeSession) {
+          const localQuotes = JSON.parse(localStorage.getItem('meaven_quotes') || '[]');
+          const localClients = JSON.parse(localStorage.getItem('meaven_clients') || '[]');
+          if (localQuotes.length > 0 || localClients.length > 0) {
+            console.log(`Auto-syncing local quotes/clients to cloud...`);
+            const syncRes = await syncLocalDataToCloud();
+            if (!syncRes.success) {
+              console.warn('Auto-sync issue:', syncRes.message);
+            }
+          }
         }
       } catch (err) {
         console.error('Auto-sync failed:', err);
@@ -1480,7 +1488,8 @@ Quote:
         setActiveQuote(saved);
         setIsDirty(false);
         if (saved._isLocalFallback) {
-          alert('Warning: Quote saved to local browser cache ONLY (Failed to sync to Supabase cloud database). Check your database connection/credentials.');
+          const reason = saved._syncError ? `\n\nReason: ${saved._syncError}` : '';
+          alert(`Warning: Quote saved to local browser cache ONLY (Failed to sync to Supabase cloud database).${reason}`);
         } else {
           alert('Quote saved successfully to cloud database!');
         }
@@ -1603,7 +1612,10 @@ Quote:
   if (dbConnected && !session && !isOfflineMode) {
     return (
       <Login 
-        onLoginSuccess={(s) => setSession(s)}
+        onLoginSuccess={(s) => {
+          setSession(s);
+          loadData();
+        }}
         onBypassOffline={() => {
           localStorage.setItem('meaven_offline_mode', 'true');
           setIsOfflineMode(true);
@@ -1809,9 +1821,13 @@ Quote:
               pointerEvents: 'auto',
               opacity: 0.8
             }}
-            title={dbConnected ? "Supabase Connected" : "Local Storage Mode"}
+            title={
+              isOfflineMode
+                ? "Offline Mode (Local Browser Only)"
+                : (dbConnected && session ? "Supabase Cloud Connected" : "Not Signed In / Local Mode")
+            }
           >
-            <Database size={11} style={{ color: dbConnected ? '#10B981' : '#9CA3AF' }} />
+            <Database size={11} style={{ color: !isOfflineMode && dbConnected && session ? '#10B981' : (isOfflineMode ? '#F59E0B' : '#9CA3AF') }} />
             <span className="text-[9px] font-bold text-zinc-500 tracking-wider">v2.0</span>
           </div>
         </div>

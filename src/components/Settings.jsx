@@ -3,7 +3,13 @@ import {
   Save, Database, Sparkles, FileText, ClipboardList, Trash2, Plus, 
   RotateCcw, AlertCircle, CheckCircle, WifiOff, LogOut, RefreshCw
 } from 'lucide-react';
-import { testSupabaseConnection, restoreAllLocalDataBackup, getSupabase } from '../utils/db';
+import {
+  testSupabaseConnection,
+  restoreAllLocalDataBackup,
+  exportLocalDataBackup,
+  DEFAULT_SUPABASE_URL,
+  DEFAULT_SUPABASE_ANON_KEY
+} from '../utils/db';
 
 export default function Settings({ settings, onSaveSettings, currentUserEmail, isAdmin, onLogout, onDataRestored }) {
   const [activeTab, setActiveTab] = useState('defaults'); // 'defaults', 'gemini', 'products', 'supabase', 'team'
@@ -85,9 +91,9 @@ export default function Settings({ settings, onSaveSettings, currentUserEmail, i
       return;
     }
 
-    const url = localSettings.supabaseUrl?.trim() || 'https://xleyhzqnuptxndzdqrae.supabase.co';
+    const url = localSettings.supabaseUrl?.trim() || DEFAULT_SUPABASE_URL;
     const serviceKey = localSettings.serviceRoleKey?.trim();
-    const anonKey = localSettings.supabaseAnonKey?.trim() || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InhsZXloenFudXB0eG5kemRxcmFlIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODMxNjM3MTMsImV4cCI6MjA5ODczOTcxM30.v8PGnenU6ND5dwAzPekcroRS9HXKMlP2YHKn8DkmIJE';
+    const anonKey = localSettings.supabaseAnonKey?.trim() || DEFAULT_SUPABASE_ANON_KEY;
 
     setCreatingUser(true);
     setTeamError('');
@@ -342,7 +348,38 @@ export default function Settings({ settings, onSaveSettings, currentUserEmail, i
           </div>
 
           {/* Action Buttons */}
-          <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+          <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              onClick={() => {
+                const payload = exportLocalDataBackup();
+                const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `meaven-quotes-backup-${new Date().toISOString().split('T')[0]}.json`;
+                a.click();
+                URL.revokeObjectURL(url);
+                alert(`Backup downloaded!\n- ${payload.quotes.length} quote(s)\n- ${payload.clients.length} client(s)`);
+              }}
+              style={{
+                fontSize: '11px',
+                fontWeight: '600',
+                padding: '6px 12px',
+                color: '#1B2B45',
+                backgroundColor: '#FFFFFF',
+                border: '1px solid #CBD5E1',
+                borderRadius: '6px',
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '5px'
+              }}
+              title="Download a JSON backup file of all local quotes and clients"
+            >
+              <Save size={13} /> Download Backup
+            </button>
+
             <button
               type="button"
               onClick={() => {
