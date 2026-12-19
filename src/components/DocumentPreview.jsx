@@ -1,4 +1,65 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
+
+// Auto-trim transparent outer padding on uploaded PNG/WebP logos so the visible mark sits flush-left
+const trimLogoTransparentPadding = (src) => {
+  return new Promise((resolve) => {
+    if (!src || src.startsWith('data:image/svg') || src.toLowerCase().endsWith('.svg')) {
+      resolve(src);
+      return;
+    }
+    try {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        try {
+          const w = img.naturalWidth || img.width;
+          const h = img.naturalHeight || img.height;
+          if (!w || !h) {
+            resolve(src);
+            return;
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(img, 0, 0);
+          const { data } = ctx.getImageData(0, 0, w, h);
+
+          let minX = w, minY = h, maxX = -1, maxY = -1;
+          for (let y = 0; y < h; y++) {
+            for (let x = 0; x < w; x++) {
+              const alpha = data[(y * w + x) * 4 + 3];
+              if (alpha >= 15) {
+                if (x < minX) minX = x;
+                if (x > maxX) maxX = x;
+                if (y < minY) minY = y;
+                if (y > maxY) maxY = y;
+              }
+            }
+          }
+
+          if (maxX >= minX && maxY >= minY && (minX > 0 || minY > 0 || maxX < w - 1 || maxY < h - 1)) {
+            const cropW = maxX - minX + 1;
+            const cropH = maxY - minY + 1;
+            const out = document.createElement('canvas');
+            out.width = cropW;
+            out.height = cropH;
+            out.getContext('2d').drawImage(canvas, minX, minY, cropW, cropH, 0, 0, cropW, cropH);
+            resolve(out.toDataURL('image/png'));
+          } else {
+            resolve(src);
+          }
+        } catch {
+          resolve(src);
+        }
+      };
+      img.onerror = () => resolve(src);
+      img.src = src;
+    } catch {
+      resolve(src);
+    }
+  });
+};
 
 // Renders pasted plain/markdown text safely with paragraphs, line gaps, bullets, numbered lists & **bold**
 const renderInlineBold = (text, keyPrefix) => {
@@ -137,6 +198,20 @@ function FormattedText({ text, fontSize = '12.5px', color = '#3C4A6B', lineHeigh
 }
 
 export default function DocumentPreview({ quote, settings }) {
+  const rawLogoSrc = settings?.companyLogo || "/quotes_logo.png";
+  const [logoSrc, setLogoSrc] = useState(rawLogoSrc);
+
+  useEffect(() => {
+    let active = true;
+    setLogoSrc(rawLogoSrc);
+    if (settings?.companyLogo) {
+      trimLogoTransparentPadding(settings.companyLogo).then((trimmed) => {
+        if (active && trimmed) setLogoSrc(trimmed);
+      });
+    }
+    return () => { active = false; };
+  }, [rawLogoSrc, settings?.companyLogo]);
+
   if (!quote) return null;
 
   // 1. Calculations logic for double-level discounts
@@ -283,22 +358,36 @@ export default function DocumentPreview({ quote, settings }) {
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '20px' }}>
 
             {/* LEFT: Brand block — logo on top, sub-label below, column layout */}
-            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '6px' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '6px', margin: 0, padding: 0 }}>
 
               {/* Logo image (uploaded or default) */}
               <img 
-                src={settings.companyLogo || "/quotes_logo.png"} 
+                src={logoSrc} 
                 alt="Company Logo"
-                style={{ height: `${settings.logoHeight || 38}px`, objectFit: 'contain', display: 'block' }}
+                style={{
+                  height: `${settings.logoHeight || 38}px`,
+                  width: 'auto',
+                  maxWidth: '280px',
+                  objectFit: 'contain',
+                  objectPosition: 'left center',
+                  alignSelf: 'flex-start',
+                  display: 'block',
+                  margin: 0,
+                  padding: 0
+                }}
               />
 
-              {/* Sub-label: directly below logo, left-aligned */}
+              {/* Sub-label: directly below logo, flush left-aligned */}
               <span style={{
                 fontFamily: 'Inter, sans-serif',
                 fontSize: '9px',
                 color: '#B9C2D6',
                 letterSpacing: '1.5px',
-                textTransform: 'uppercase'
+                textTransform: 'uppercase',
+                display: 'block',
+                textAlign: 'left',
+                margin: 0,
+                padding: 0
               }}>
                 Glass &amp; Aluminium Execution
               </span>

@@ -1,8 +1,10 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import * as XLSX from 'xlsx';
 import { 
   Sparkles, FileText, History, Users, Settings as SettingsIcon, 
   Plus, Printer, Save, Database, Trash2, Copy, Trash, ArrowRight,
-  TrendingUp, Clock, CheckCircle, ChevronUp, ChevronDown, LogOut, WifiOff
+  TrendingUp, Clock, CheckCircle, ChevronUp, ChevronDown, LogOut, WifiOff,
+  Upload, X
 } from 'lucide-react';
 import { 
   getQuotes, saveQuote, deleteQuote, 
@@ -223,6 +225,8 @@ export default function App() {
 
   // State for AI Prompt Pane
   const [aiPrompt, setAiPrompt] = useState('');
+  const [uploadedAIFile, setUploadedAIFile] = useState(null); // { name, size, kind: 'text'|'pdf'|'image', mimeType, base64, dataUrl, text }
+  const [parsingAIFile, setParsingAIFile] = useState(false);
   const [loadingAI, setLoadingAI] = useState(false);
   const [parsedAIResult, setParsedAIResult] = useState(null);
   const [showNewQuoteModal, setShowNewQuoteModal] = useState(false);
@@ -685,10 +689,245 @@ Quote:
     return { model: selectedModel, provider: targetProvider, key: null, autoSwitched: false };
   };
 
+  // Parse uploaded Excel / CSV / Text / PDF / Image file in the browser for AI quote generation
+  const handleAIFileUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    e.target.value = ''; // allow re-selecting the same file
+
+    const maxBytes = 15 * 1024 * 1024;
+    if (file.size > maxBytes) {
+      alert('File is too large (max 15 MB). Please upload a smaller PDF, image, or spreadsheet.');
+      return;
+    }
+
+    const name = file.name || 'uploaded-file';
+    const lower = name.toLowerCase();
+    const mime = file.type || '';
+
+    setParsingAIFile(true);
+    try {
+      if (lower.endsWith('.xlsx') || lower.endsWith('.xls') || lower.endsWith('.csv')) {
+        const buffer = await file.arrayBuffer();
+        const workbook = XLSX.read(buffer, { type: 'array' });
+        const sections = [];
+        for (const sheetName of workbook.SheetNames) {
+          const sheet = workbook.Sheets[sheetName];
+          const csv = XLSX.utils.sheet_to_csv(sheet, { blankrows: false }).trim();
+          if (csv) {
+            sections.push(`--- Sheet: ${sheetName} ---\n${csv}`);
+          }
+        }
+        const combined = sections.join('\n\n').slice(0, 30000);
+        if (!combined) {
+          throw new Error('The spreadsheet appears to be empty.');
+        }
+        setUploadedAIFile({ name, size: file.size, kind: 'text', mimeType: 'text/csv', text: combined });
+      } else if (lower.endsWith('.txt') || lower.endsWith('.md') || lower.endsWith('.json')) {
+        const text = (await file.text()).slice(0, 30000);
+        if (!text.trim()) throw new Error('The file appears to be empty.');
+        setUploadedAIFile({ name, size: file.size, kind: 'text', mimeType: 'text/plain', text });
+      } else if (lower.endsWith('.pdf') || mime === 'application/pdf') {
+        const dataUrl = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = () => reject(new Error('Failed to read PDF file.'));
+          reader.readAsDataURL(file);
+        });
+        const base64 = String(dataUrl).split(',')[1] || '';
+        setUploadedAIFile({ name, size: file.size, kind: 'pdf', mimeType: 'application/pdf', base64, dataUrl });
+      } else if (mime.startsWith('image/') || /\.(png|jpe?g|webp)$/i.test(lower)) {
+        const inferredMime = mime || (lower.endsWith('.png') ? 'image/png' : lower.endsWith('.webp') ? 'image/webp' : 'image/jpeg');
+        const dataUrl = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = () => reject(new Error('Failed to read image file.'));
+          reader.readAsDataURL(file);
+        });
+        const base64 = String(dataUrl).split(',')[1] || '';
+        setUploadedAIFile({ name, size: file.size, kind: 'image', mimeType: inferredMime, base64, dataUrl });
+      } else {
+        throw new Error('Unsupported file type. Please upload Excel (.xlsx/.xls/.csv), PDF (.pdf), Image (.png/.jpg/.webp), or Text (.txt).');
+      }
+    } catch (err) {
+      console.error('File upload parse error:', err);
+      alert('Could not read file: ' + (err.message || err));
+    } finally {
+      setParsingAIFile(false);
+    }
+  };
+
+  // Safely extract non-thought text from Gemini generateContent responses
+  const extractGeminiText = (data) => {
+    const candidate = data?.candidates?.[0];
+    if (!candidate) {
+      const reason = data?.promptFeedback?.blockReason || data?.error?.message || 'Empty response from Gemini.';
+      throw new Error(`Gemini returned no output (${reason}).`);
+    }
+    const parts = candidate?.content?.parts || [];
+    const textPart = parts.find(p => typeof p.text === 'string' && !p.thought) || parts.find(p => typeof p.text === 'string');
+    if (!textPart?.text) {
+      throw new Error('Gemini response did not contain readable text.');
+    }
+    return textPart.text;
+  };
+
+  // Shared parser calling the active AI provider with optional uploaded Excel/CSV/PDF/Image file
+  const requestParsedQuoteFromAI = async (promptText, fileObj, resolved) => {
+    const { model: selectedModel, provider, key } = resolved;
+    const systemPrompt = GEMINI_SYSTEM_PROMPT;
+    const trimmedPrompt = (promptText || '').trim();
+    const userInstruction = trimmedPrompt
+      ? `Parse this request into the quote JSON schema:\n${trimmedPrompt}`
+      : 'Extract all client details, line items, quantities, units, rates, discounts, specs, sizes, payment schedule, notes, and terms from the attached file into the quote JSON schema.';
+
+    if (fileObj?.kind === 'pdf' && provider !== 'gemini' && provider !== 'anthropic') {
+      throw new Error(`PDF uploads are supported directly with Gemini or Anthropic Claude. Please select a Gemini/Claude model (and add its key in Settings → AI Keys), or paste the PDF text.`);
+    }
+    if (fileObj?.kind === 'image' && provider === 'xai') {
+      throw new Error('Image uploads are supported with Gemini, OpenAI, or Claude. Please switch models or paste the text.');
+    }
+
+    const fullTextPrompt = fileObj?.kind === 'text'
+      ? `${userInstruction}\n\nAttached File Content (${fileObj.name}):\n${fileObj.text}`
+      : userInstruction;
+
+    if (provider === 'gemini') {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${selectedModel}:generateContent?key=${key}`;
+      const parts = [
+        { text: systemPrompt },
+        { text: fullTextPrompt }
+      ];
+      if (fileObj && (fileObj.kind === 'pdf' || fileObj.kind === 'image')) {
+        parts.push({ inline_data: { mime_type: fileObj.mimeType, data: fileObj.base64 } });
+      }
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ parts }],
+          generationConfig: { responseMimeType: "application/json" }
+        })
+      });
+      if (!response.ok) {
+        const errData = await response.json().catch(() => ({}));
+        throw new Error(errData.error?.message || `HTTP error! status: ${response.status}`);
+      }
+      const data = await response.json();
+      return cleanAndParseJSON(extractGeminiText(data));
+    }
+
+    if (provider === 'openai') {
+      const url = 'https://api.openai.com/v1/chat/completions';
+      const isReasoningModel = selectedModel.startsWith('o1') || selectedModel.startsWith('o3');
+      const userContent = fileObj?.kind === 'image'
+        ? [
+            { type: 'text', text: fullTextPrompt },
+            { type: 'image_url', image_url: { url: fileObj.dataUrl } }
+          ]
+        : fullTextPrompt;
+      const payload = {
+        model: selectedModel,
+        messages: [
+          { role: isReasoningModel ? 'user' : 'system', content: systemPrompt },
+          { role: 'user', content: userContent }
+        ]
+      };
+      if (!isReasoningModel) {
+        payload.response_format = { type: "json_object" };
+      }
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${key}`
+        },
+        body: JSON.stringify(payload)
+      });
+      if (!response.ok) {
+        const errData = await response.json().catch(() => ({}));
+        throw new Error(errData.error?.message || `HTTP error! status: ${response.status}`);
+      }
+      const data = await response.json();
+      const jsonText = data.choices?.[0]?.message?.content;
+      if (!jsonText) throw new Error('OpenAI returned an empty response.');
+      return cleanAndParseJSON(jsonText);
+    }
+
+    if (provider === 'anthropic') {
+      const url = 'https://api.anthropic.com/v1/messages';
+      const userContent = [];
+      if (fileObj?.kind === 'pdf') {
+        userContent.push({
+          type: 'document',
+          source: { type: 'base64', media_type: 'application/pdf', data: fileObj.base64 }
+        });
+      } else if (fileObj?.kind === 'image') {
+        userContent.push({
+          type: 'image',
+          source: { type: 'base64', media_type: fileObj.mimeType, data: fileObj.base64 }
+        });
+      }
+      userContent.push({ type: 'text', text: fullTextPrompt });
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-api-key': key,
+          'anthropic-version': '2023-06-01',
+          'anthropic-dangerous-direct-browser-access': 'true'
+        },
+        body: JSON.stringify({
+          model: selectedModel,
+          max_tokens: 4000,
+          system: systemPrompt,
+          messages: [{ role: 'user', content: userContent }]
+        })
+      });
+      if (!response.ok) {
+        const errData = await response.json().catch(() => ({}));
+        throw new Error(errData.error?.message || `HTTP error! status: ${response.status}`);
+      }
+      const data = await response.json();
+      const jsonText = data.content?.[0]?.text;
+      if (!jsonText) throw new Error('Anthropic returned an empty response.');
+      return cleanAndParseJSON(jsonText);
+    }
+
+    if (provider === 'xai') {
+      const url = 'https://api.x.ai/v1/chat/completions';
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${key}`
+        },
+        body: JSON.stringify({
+          model: selectedModel,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: fullTextPrompt }
+          ],
+          response_format: { type: "json_object" }
+        })
+      });
+      if (!response.ok) {
+        const errData = await response.json().catch(() => ({}));
+        throw new Error(errData.error?.message || `HTTP error! status: ${response.status}`);
+      }
+      const data = await response.json();
+      const jsonText = data.choices?.[0]?.message?.content;
+      if (!jsonText) throw new Error('xAI returned an empty response.');
+      return cleanAndParseJSON(jsonText);
+    }
+
+    throw new Error(`Unsupported AI provider: ${provider}`);
+  };
+
   // Shared Helper for calling AI for plain text generation
   const generateTextWithAI = async (prompt, systemPrompt = "You are a professional assistant.") => {
     const { model: selectedModel, provider, key } = resolveAIModelAndKey(settings);
-    if (!key) throw new Error("No AI API Key found. Please add your key in Settings → AI Key.");
+    if (!key) throw new Error("No AI API Key found. Please add your key in Settings → AI Keys.");
     
     if (provider === 'gemini') {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${selectedModel}:generateContent?key=${key}`;
@@ -704,9 +943,12 @@ Quote:
           }]
         })
       });
-      if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
+      if (!response.ok) {
+        const errData = await response.json().catch(() => ({}));
+        throw new Error(errData.error?.message || `HTTP error! status: ${response.status}`);
+      }
       const data = await response.json();
-      return data.candidates[0].content.parts[0].text.trim();
+      return extractGeminiText(data).trim();
     }
     
     if (provider === 'openai') {
@@ -824,142 +1066,37 @@ Quote:
 
   // AI Prompt Parsing Execution
   const handleGenerateAI = async () => {
-    if (!aiPrompt.trim()) return;
-    setLoadingAI(true);
-    
-    const { model: selectedModel, provider, key, autoSwitched, originalModel } = resolveAIModelAndKey(settings);
-    if (!key) {
-      alert(`AI Live API failed: No API Key found for Gemini, OpenAI, Anthropic, or xAI. Falling back to simulator mode. Please add your key in Settings → AI Key.`);
-      simulateAI(aiPrompt);
-      setLoadingAI(false);
+    if (!aiPrompt.trim() && !uploadedAIFile) {
+      alert('Please enter a prompt / BOQ description, pick a preset, or upload an Excel / CSV / PDF / Image file first.');
       return;
     }
 
-    const systemPrompt = GEMINI_SYSTEM_PROMPT;
-    let parsed = null;
+    const resolved = resolveAIModelAndKey(settings);
+    if (!resolved.key) {
+      const openSettings = window.confirm(
+        'No AI API Key is configured yet.\n\nPress OK to open Settings → AI Keys and add your key (Gemini / OpenAI / Claude / Grok), or Cancel to preview with demo simulator data.'
+      );
+      if (openSettings) {
+        setActiveTab('settings');
+      } else {
+        simulateAI(aiPrompt);
+      }
+      return;
+    }
 
+    setLoadingAI(true);
     try {
-      if (provider === 'gemini') {
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/${selectedModel}:generateContent?key=${key}`;
-        const response = await fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{
-              parts: [
-                { text: systemPrompt },
-                { text: "Parse this request: " + aiPrompt }
-              ]
-            }],
-            generationConfig: { responseMimeType: "application/json" }
-          })
-        });
-
-        if (!response.ok) {
-          const errData = await response.json().catch(() => ({}));
-          throw new Error(errData.error?.message || `HTTP error! status: ${response.status}`);
-        }
-
-        const data = await response.json();
-        const jsonText = data.candidates[0].content.parts[0].text;
-        parsed = cleanAndParseJSON(jsonText);
-      } 
-      else if (provider === 'openai') {
-        const url = 'https://api.openai.com/v1/chat/completions';
-        const response = await fetch(url, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${key}`
-          },
-          body: JSON.stringify({
-            model: selectedModel,
-            messages: [
-              { role: 'system', content: systemPrompt },
-              { role: 'user', content: "Parse this request: " + aiPrompt }
-            ],
-            response_format: { type: "json_object" }
-          })
-        });
-
-        if (!response.ok) {
-          const errData = await response.json().catch(() => ({}));
-          throw new Error(errData.error?.message || `HTTP error! status: ${response.status}`);
-        }
-
-        const data = await response.json();
-        const jsonText = data.choices[0].message.content;
-        parsed = cleanAndParseJSON(jsonText);
-      }
-      else if (provider === 'anthropic') {
-        const url = 'https://api.anthropic.com/v1/messages';
-        const response = await fetch(url, {
-          method: 'POST',
-          headers: {
-            'content-type': 'application/json',
-            'x-api-key': key,
-            'anthropic-version': '2023-06-01',
-            'anthropic-dangerous-direct-browser-access': 'true'
-          },
-          body: JSON.stringify({
-            model: selectedModel,
-            max_tokens: 4000,
-            system: systemPrompt,
-            messages: [
-              { role: 'user', content: "Parse this request: " + aiPrompt }
-            ]
-          })
-        });
-
-        if (!response.ok) {
-          const errData = await response.json().catch(() => ({}));
-          throw new Error(errData.error?.message || `HTTP error! status: ${response.status}`);
-        }
-
-        const data = await response.json();
-        const jsonText = data.content[0].text;
-        parsed = cleanAndParseJSON(jsonText);
-      }
-      else if (provider === 'xai') {
-        const url = 'https://api.x.ai/v1/chat/completions';
-        const response = await fetch(url, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${key}`
-          },
-          body: JSON.stringify({
-            model: selectedModel,
-            messages: [
-              { role: 'system', content: systemPrompt },
-              { role: 'user', content: "Parse this request: " + aiPrompt }
-            ],
-            response_format: { type: "json_object" }
-          })
-        });
-
-        if (!response.ok) {
-          const errData = await response.json().catch(() => ({}));
-          throw new Error(errData.error?.message || `HTTP error! status: ${response.status}`);
-        }
-
-        const data = await response.json();
-        const jsonText = data.choices[0].message.content;
-        parsed = cleanAndParseJSON(jsonText);
-      }
-
+      const parsed = await requestParsedQuoteFromAI(aiPrompt, uploadedAIFile, resolved);
       if (parsed) {
-        handleParsedAIQuote(parsed);
-        const switchMsg = autoSwitched ? ` (Auto-switched to available model ${selectedModel} from ${originalModel})` : '';
-        alert(`AI generated quote successfully parsed using ${selectedModel}${switchMsg}! Review details in the card.`);
+        await handleParsedAIQuote(parsed);
+        const switchMsg = resolved.autoSwitched ? ` (Auto-switched to ${resolved.model} from ${resolved.originalModel})` : '';
+        alert(`AI quote generated successfully using ${resolved.model}${switchMsg}! Click "Load into Form" in the Parsed Result card.`);
       } else {
         throw new Error("Empty response received from AI model.");
       }
-
     } catch (err) {
       console.error(err);
-      alert(`AI Live API failed (${selectedModel}): ${err.message}. Falling back to simulator mode.`);
-      simulateAI(aiPrompt);
+      alert(`AI Quote generation failed (${resolved.model}): ${err.message}\n\nTip: Check your API key and selected model in Settings → AI Keys.`);
     } finally {
       setLoadingAI(false);
     }
@@ -991,6 +1128,7 @@ Quote:
 
     if (parsed.notes && Array.isArray(parsed.notes)) {
       parsed.notes.forEach(note => {
+        if (typeof note !== 'string') return;
         const cleanNote = note.trim();
         if (cleanNote && !cleanNote.toLowerCase().includes('attached') && !cleanNote.toLowerCase().includes('image')) {
           if (!finalNotes.some(fn => fn.toLowerCase() === cleanNote.toLowerCase())) {
@@ -1002,6 +1140,7 @@ Quote:
 
     if (parsed.terms && Array.isArray(parsed.terms)) {
       parsed.terms.forEach(term => {
+        if (typeof term !== 'string') return;
         const cleanTerm = term.trim();
         if (cleanTerm && !cleanTerm.toLowerCase().includes('attached') && !cleanTerm.toLowerCase().includes('image')) {
           if (!finalTerms.some(ft => ft.toLowerCase() === cleanTerm.toLowerCase())) {
@@ -1028,8 +1167,8 @@ Quote:
         discount: parseFloat(item.discount) || 0,
         qty: parseFloat(item.qty) || 0,
         rate: parseFloat(item.rate) || 0,
-        specs: item.specs || [],
-        sizes: item.sizes || [],
+        specs: Array.isArray(item.specs) ? item.specs : (typeof item.specs === 'string' ? item.specs.split(',').map(s => s.trim()).filter(Boolean) : []),
+        sizes: Array.isArray(item.sizes) ? item.sizes : (typeof item.sizes === 'string' ? [item.sizes] : []),
         client_spec: item.client_spec || '',
         proposed_spec: item.proposed_spec || item.our_offer || '',
         upgrade_summary: item.upgrade_summary || ''
@@ -1040,9 +1179,9 @@ Quote:
       terms: finalTerms
     };
 
-    // Auto-generate Executive Summary & Upgrade Summaries via AI if keys are present
-    const key = settings.geminiApiKey?.trim() || settings.openaiApiKey?.trim();
-    if (key) {
+    // Auto-generate Executive Summary & Upgrade Summaries via AI if any provider key is present
+    const resolvedForSummary = resolveAIModelAndKey(settings);
+    if (resolvedForSummary.key && computedQuote.items.length > 0) {
       try {
         const itemsList = computedQuote.items.map(item => `- ${item.name}: ${item.qty} ${item.unit} (${item.specs?.join(', ') || ''})`).join('\n');
         const summaryPrompt = `Generate a professional executive summary (2-4 sentences) for meaven.in. Scope of work items:\n${itemsList}\nDo not mention any prices.`;
@@ -1282,126 +1421,21 @@ Quote:
   };
 
   const handleGenerateAIForForm = async () => {
-    if (!aiPrompt.trim()) return;
+    if (!aiPrompt.trim() && !uploadedAIFile) {
+      alert('Please enter a prompt / BOQ description or upload a file before generating.');
+      return;
+    }
     setLoadingFormAI(true);
     
-    const { model: selectedModel, provider, key, autoSwitched, originalModel } = resolveAIModelAndKey(settings);
-    const systemPrompt = GEMINI_SYSTEM_PROMPT;
+    const resolved = resolveAIModelAndKey(settings);
+    const { model: selectedModel, autoSwitched, originalModel } = resolved;
     let parsed = null;
 
     try {
-      if (!key) {
-        throw new Error("No API Key found for Gemini, OpenAI, Anthropic, or xAI. Please add your key in Settings → AI Key.");
+      if (!resolved.key) {
+        throw new Error("No API Key found for Gemini, OpenAI, Anthropic, or xAI. Please add your key in Settings → AI Keys.");
       }
-
-      if (provider === 'gemini') {
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/${selectedModel}:generateContent?key=${key}`;
-        const response = await fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{
-              parts: [
-                { text: systemPrompt },
-                { text: "Parse this request: " + aiPrompt }
-              ]
-            }],
-            generationConfig: { responseMimeType: "application/json" }
-          })
-        });
-
-        if (!response.ok) {
-          const errData = await response.json().catch(() => ({}));
-          throw new Error(errData.error?.message || `HTTP error! status: ${response.status}`);
-        }
-
-        const data = await response.json();
-        const jsonText = data.candidates[0].content.parts[0].text;
-        parsed = cleanAndParseJSON(jsonText);
-      } 
-      else if (provider === 'openai') {
-        const url = 'https://api.openai.com/v1/chat/completions';
-        const response = await fetch(url, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${key}`
-          },
-          body: JSON.stringify({
-            model: selectedModel,
-            messages: [
-              { role: 'system', content: systemPrompt },
-              { role: 'user', content: "Parse this request: " + aiPrompt }
-            ],
-            response_format: { type: "json_object" }
-          })
-        });
-
-        if (!response.ok) {
-          const errData = await response.json().catch(() => ({}));
-          throw new Error(errData.error?.message || `HTTP error! status: ${response.status}`);
-        }
-
-        const data = await response.json();
-        const jsonText = data.choices[0].message.content;
-        parsed = cleanAndParseJSON(jsonText);
-      }
-      else if (provider === 'anthropic') {
-        const url = 'https://api.anthropic.com/v1/messages';
-        const response = await fetch(url, {
-          method: 'POST',
-          headers: {
-            'content-type': 'application/json',
-            'x-api-key': key,
-            'anthropic-version': '2023-06-01',
-            'anthropic-dangerous-direct-browser-access': 'true'
-          },
-          body: JSON.stringify({
-            model: selectedModel,
-            max_tokens: 4000,
-            system: systemPrompt,
-            messages: [
-              { role: 'user', content: "Parse this request: " + aiPrompt }
-            ]
-          })
-        });
-
-        if (!response.ok) {
-          const errData = await response.json().catch(() => ({}));
-          throw new Error(errData.error?.message || `HTTP error! status: ${response.status}`);
-        }
-
-        const data = await response.json();
-        const jsonText = data.content[0].text;
-        parsed = cleanAndParseJSON(jsonText);
-      }
-      else if (provider === 'xai') {
-        const url = 'https://api.x.ai/v1/chat/completions';
-        const response = await fetch(url, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${key}`
-          },
-          body: JSON.stringify({
-            model: selectedModel,
-            messages: [
-              { role: 'system', content: systemPrompt },
-              { role: 'user', content: "Parse this request: " + aiPrompt }
-            ],
-            response_format: { type: "json_object" }
-          })
-        });
-
-        if (!response.ok) {
-          const errData = await response.json().catch(() => ({}));
-          throw new Error(errData.error?.message || `HTTP error! status: ${response.status}`);
-        }
-
-        const data = await response.json();
-        const jsonText = data.choices[0].message.content;
-        parsed = cleanAndParseJSON(jsonText);
-      }
+      parsed = await requestParsedQuoteFromAI(aiPrompt, uploadedAIFile, resolved);
 
       if (parsed) {
         const computedQuote = {
@@ -1999,8 +2033,44 @@ Quote:
 
               {/* Card Container for AI Assistant Inputs */}
               <div className="bg-white border border-[var(--ui-border)] p-4 rounded-xl space-y-4 shadow-sm text-left">
-                <div className="flex items-center gap-1.5 border-b border-zinc-150 pb-2 mb-1">
+                <div className="flex items-center justify-between gap-1.5 border-b border-zinc-150 pb-2 mb-1">
                   <span className="text-[10px] font-extrabold text-[var(--ui-accent, #B8933E)] uppercase tracking-wider">AI Quote Parameters</span>
+                  {(() => {
+                    const resolved = resolveAIModelAndKey(settings);
+                    if (resolved.key) {
+                      return (
+                        <span style={{
+                          fontSize: '9px',
+                          fontWeight: '700',
+                          color: '#047857',
+                          background: '#ECFDF5',
+                          border: '1px solid #A7F3D0',
+                          padding: '2px 7px',
+                          borderRadius: '10px'
+                        }}>
+                          Key Ready
+                        </span>
+                      );
+                    }
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => navigateToTab('settings')}
+                        style={{
+                          fontSize: '9px',
+                          fontWeight: '700',
+                          color: '#B45309',
+                          background: '#FFFBEB',
+                          border: '1px solid #FDE68A',
+                          padding: '2px 7px',
+                          borderRadius: '10px',
+                          cursor: 'pointer'
+                        }}
+                      >
+                        Add API Key →
+                      </button>
+                    );
+                  })()}
                 </div>
 
                 {/* Active Model / Provider Selection */}
@@ -2044,13 +2114,86 @@ Quote:
                   </select>
                 </div>
 
+                {/* File Upload (Excel / CSV / PDF / Image / Text) */}
+                <div className="form-group mb-0">
+                  <label className="input-label">Upload BOQ File (Optional)</label>
+                  {uploadedAIFile ? (
+                    <div style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '8px',
+                      padding: '8px 10px',
+                      borderRadius: '8px',
+                      background: '#FBF6EE',
+                      border: '1px solid #E9D6A6'
+                    }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+                        <FileText size={15} style={{ color: '#B8933E', flexShrink: 0 }} />
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ fontSize: '11px', fontWeight: '600', color: '#12213F', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {uploadedAIFile.name}
+                          </div>
+                          <div style={{ fontSize: '9.5px', color: '#6B7280' }}>
+                            {uploadedAIFile.kind.toUpperCase()} · {Math.max(1, Math.round(uploadedAIFile.size / 1024))} KB
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setUploadedAIFile(null)}
+                        title="Remove file"
+                        style={{
+                          background: 'transparent',
+                          border: 'none',
+                          color: '#6B7280',
+                          cursor: 'pointer',
+                          padding: '2px',
+                          display: 'flex',
+                          alignItems: 'center'
+                        }}
+                      >
+                        <X size={14} />
+                      </button>
+                    </div>
+                  ) : (
+                    <label style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '4px',
+                      padding: '12px 10px',
+                      borderRadius: '8px',
+                      border: '1.5px dashed #D6D3C9',
+                      background: '#FAF9F6',
+                      cursor: parsingAIFile ? 'wait' : 'pointer',
+                      textAlign: 'center'
+                    }}>
+                      <Upload size={16} style={{ color: '#B8933E' }} />
+                      <span style={{ fontSize: '11px', fontWeight: '600', color: '#12213F' }}>
+                        {parsingAIFile ? 'Reading file...' : 'Upload Excel, CSV, PDF, or Image'}
+                      </span>
+                      <span style={{ fontSize: '9.5px', color: '#6B7280' }}>
+                        .xlsx · .xls · .csv · .pdf · .png · .jpg (max 15 MB)
+                      </span>
+                      <input
+                        type="file"
+                        accept=".xlsx,.xls,.csv,.pdf,.txt,.md,.json,.png,.jpg,.jpeg,.webp,image/*,application/pdf"
+                        onChange={handleAIFileUpload}
+                        style={{ display: 'none' }}
+                      />
+                    </label>
+                  )}
+                </div>
+
                 <div className="form-group mb-0">
                   <label className="input-label">Prompt Description / BOQ Text</label>
                   <textarea
                     value={aiPrompt}
                     onChange={(e) => setAiPrompt(e.target.value)}
                     rows="8"
-                    placeholder="e.g. Estimate Mr. Prashad: Gold hardware sliding shower enclosure 186 sqft at 750/sqft..."
+                    placeholder="e.g. Estimate Mr. Prashad: Gold hardware sliding shower enclosure 186 sqft at 750/sqft... (optional if you uploaded a file above)"
                     className="input-field font-sans resize-none text-xs"
                     style={{ padding: '8px 10px', width: '100%', border: '1px solid var(--border)' }}
                   />
@@ -2149,6 +2292,61 @@ Quote:
                     </select>
                   </div>
  
+                  {/* File Upload (Optional) */}
+                  <div className="form-group mb-0">
+                    <label className="input-label">Upload BOQ File (Optional)</label>
+                    {uploadedAIFile ? (
+                      <div style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '8px',
+                        padding: '8px 10px',
+                        borderRadius: '8px',
+                        background: '#FBF6EE',
+                        border: '1px solid #E9D6A6'
+                      }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+                          <FileText size={15} style={{ color: '#B8933E', flexShrink: 0 }} />
+                          <span style={{ fontSize: '11px', fontWeight: '600', color: '#12213F', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {uploadedAIFile.name}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setUploadedAIFile(null)}
+                          style={{ background: 'transparent', border: 'none', color: '#6B7280', cursor: 'pointer', padding: '2px', display: 'flex' }}
+                        >
+                          <X size={14} />
+                        </button>
+                      </div>
+                    ) : (
+                      <label style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: '6px',
+                        padding: '10px',
+                        borderRadius: '8px',
+                        border: '1.5px dashed #D6D3C9',
+                        background: '#FAF9F6',
+                        cursor: parsingAIFile ? 'wait' : 'pointer',
+                        fontSize: '11px',
+                        fontWeight: '600',
+                        color: '#12213F'
+                      }}>
+                        <Upload size={14} style={{ color: '#B8933E' }} />
+                        <span>{parsingAIFile ? 'Reading file...' : 'Upload Excel / CSV / PDF / Image'}</span>
+                        <input
+                          type="file"
+                          accept=".xlsx,.xls,.csv,.pdf,.txt,.md,.json,.png,.jpg,.jpeg,.webp,image/*,application/pdf"
+                          onChange={handleAIFileUpload}
+                          style={{ display: 'none' }}
+                        />
+                      </label>
+                    )}
+                  </div>
+
                   {/* BOQ Prompt Area */}
                   <div className="form-group mb-0">
                     <label className="input-label">Describe Project / Paste BOQ Text</label>
