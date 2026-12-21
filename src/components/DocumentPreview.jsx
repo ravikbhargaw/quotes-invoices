@@ -93,7 +93,7 @@ function FormattedText({ text, fontSize = '12.5px', color = '#3C4A6B', lineHeigh
       continue;
     }
 
-    const bulletMatch = rawLine.match(/^\s*[•◦▪●\-*–—]\s+(.+)$/);
+    const bulletMatch = rawLine.match(/^\s*[•·◦▪●■◆◇○‣⁃\uF0B7\uF0A7\-*–—]\s+(.+)$/);
     const orderedMatch = rawLine.match(/^\s*(\d+)[.)]\s+(.+)$/);
 
     if (bulletMatch) {

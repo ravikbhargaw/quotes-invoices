@@ -379,6 +379,276 @@ export default function App() {
     activeQuote.quoteDiscountPct
   ]);
 
+  // Universal Smart Paste: converts rich HTML (ChatGPT, Claude, Gemini, Word, Google Docs, web pages)
+  // into clean plain text preserving paragraphs, blank-line gaps, bullets, numbered lists, and **bold**.
+  const convertHtmlToFormattedText = (html) => {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(html, 'text/html');
+
+    const isBoldNode = (el) => {
+      if (!el || el.nodeType !== 1) return false;
+      const tag = el.tagName.toLowerCase();
+      if (tag === 'strong' || tag === 'b' || /^h[1-6]$/.test(tag)) return true;
+      const style = el.getAttribute('style') || '';
+      const match = style.match(/font-weight\s*:\s*([^;]+)/i);
+      if (match) {
+        const fw = match[1].trim().toLowerCase();
+        if (fw === 'bold' || fw === 'bolder' || parseInt(fw, 10) >= 600) return true;
+      }
+      return false;
+    };
+
+    const wrapBold = (text) => {
+      if (!text) return '';
+      const m = text.match(/^(\s*)([\s\S]*?)(\s*)$/);
+      if (!m || !m[2]) return text;
+      // Avoid wrapping pure bullet symbols
+      const trimmed = m[2].replace(/\*/g, '');
+      if (!trimmed.trim()) return text;
+      return `${m[1]}**${trimmed}**${m[3]}`;
+    };
+
+    const walkInline = (node, inBold = false) => {
+      if (!node) return '';
+      if (node.nodeType === 3) {
+        const txt = (node.nodeValue || '').replace(/\u00A0/g, ' ');
+        return inBold ? wrapBold(txt) : txt;
+      }
+      if (node.nodeType !== 1) return '';
+      const tag = node.tagName.toLowerCase();
+      if (['script', 'style', 'meta', 'link', 'head', 'title', 'noscript'].includes(tag)) return '';
+      if (tag === 'br') return '\n';
+
+      // Google Docs wraps entire doc in <b style="font-weight:normal"> — check explicit normal weight!
+      const style = node.getAttribute('style') || '';
+      const fwMatch = style.match(/font-weight\s*:\s*([^;]+)/i);
+      const explicitNormal = fwMatch && (fwMatch[1].trim().toLowerCase() === 'normal' || parseInt(fwMatch[1], 10) <= 500);
+      const nextBold = explicitNormal ? false : (inBold || isBoldNode(node));
+
+      let out = '';
+      node.childNodes.forEach((child) => {
+        out += walkInline(child, nextBold);
+      });
+      return out;
+    };
+
+    const blocks = [];
+
+    const cleanInline = (s) =>
+      s
+        .replace(/\u00A0/g, ' ')
+        .replace(/[ \t]+\n/g, '\n')
+        .replace(/\n[ \t]+/g, '\n')
+        .replace(/\*\*\s*\*\*/g, ' ')
+        .replace(/\*\*\*\*/g, '')
+        .trim();
+
+    const stripWordBulletPrefix = (text) => {
+      // Remove Word/Symbol bullet characters like · o §  • - * at the start
+      return text
+        .replace(/^\s*(?:\*\*)?[•·◦▪●■◆◇○‣⁃\uF0B7\uF0A7\u00A7\-*–—](?:\*\*)?\s+/, '')
+        .replace(/^\s*(?:\*\*)?o(?:\*\*)?\s{2,}/, '') // Word sub-bullet letter 'o'
+        .trim();
+    };
+
+    const handleList = (listEl, ordered = false) => {
+      const items = [];
+      let index = 1;
+      Array.from(listEl.children).forEach((child) => {
+        if (child.tagName.toLowerCase() !== 'li') return;
+        // Collect inline content excluding nested ul/ol (handled cleanly after)
+        let lineParts = [];
+        let nestedLists = [];
+        child.childNodes.forEach((c) => {
+          if (c.nodeType === 1 && (c.tagName.toLowerCase() === 'ul' || c.tagName.toLowerCase() === 'ol')) {
+            nestedLists.push(c);
+          } else {
+            lineParts.push(walkInline(c, isBoldNode(child)));
+          }
+        });
+        const text = cleanInline(lineParts.join('').replace(/\n+/g, ' '));
+        if (text) {
+          const cleanItem = stripWordBulletPrefix(text);
+          items.push(ordered ? `${index}. ${cleanItem}` : `• ${cleanItem}`);
+          index += 1;
+        }
+        nestedLists.forEach((nl) => {
+          const isOrd = nl.tagName.toLowerCase() === 'ol';
+          const subItems = [];
+          let subIdx = 1;
+          Array.from(nl.children).forEach((sli) => {
+            if (sli.tagName.toLowerCase() !== 'li') return;
+            const st = cleanInline(walkInline(sli, isBoldNode(sli)).replace(/\n+/g, ' '));
+            if (st) {
+              subItems.push(isOrd ? `  ${subIdx}. ${stripWordBulletPrefix(st)}` : `  • ${stripWordBulletPrefix(st)}`);
+              subIdx += 1;
+            }
+          });
+          if (subItems.length > 0) items.push(subItems.join('\n'));
+        });
+      });
+      if (items.length > 0) {
+        blocks.push({ type: 'list', text: items.join('\n') });
+      }
+    };
+
+    const walkBlocks = (parent) => {
+      let inlineBuffer = '';
+      const flushInline = () => {
+        const cleaned = cleanInline(inlineBuffer);
+        if (cleaned) blocks.push({ type: 'p', text: cleaned });
+        inlineBuffer = '';
+      };
+
+      Array.from(parent.childNodes).forEach((node) => {
+        if (node.nodeType === 3) {
+          inlineBuffer += node.nodeValue || '';
+          return;
+        }
+        if (node.nodeType !== 1) return;
+        const tag = node.tagName.toLowerCase();
+        if (['script', 'style', 'meta', 'link', 'head', 'title', 'noscript'].includes(tag)) return;
+
+        if (tag === 'ul' || tag === 'ol') {
+          flushInline();
+          handleList(node, tag === 'ol');
+          return;
+        }
+
+        if (tag === 'li') {
+          flushInline();
+          const t = cleanInline(walkInline(node, isBoldNode(node)).replace(/\n+/g, ' '));
+          if (t) blocks.push({ type: 'list', text: `• ${stripWordBulletPrefix(t)}` });
+          return;
+        }
+
+        if (/^h[1-6]$/.test(tag)) {
+          flushInline();
+          const t = cleanInline(walkInline(node, true));
+          if (t) blocks.push({ type: 'p', text: t });
+          return;
+        }
+
+        if (tag === 'p' || tag === 'div' || tag === 'section' || tag === 'article' || tag === 'blockquote' || tag === 'tr') {
+          // If container holds nested block elements (div/p/ul/ol), recurse instead of flattening
+          const hasChildBlock = Array.from(node.children || []).some((ch) =>
+            ['p', 'div', 'ul', 'ol', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'table', 'section', 'article'].includes(ch.tagName.toLowerCase())
+          );
+          if (hasChildBlock) {
+            flushInline();
+            walkBlocks(node);
+            return;
+          }
+
+          flushInline();
+          const className = node.getAttribute('class') || '';
+          const style = node.getAttribute('style') || '';
+          const isWordListPara = /MsoListParagraph/i.test(className) || /mso-list\s*:/i.test(style);
+          const t = cleanInline(walkInline(node, false));
+          if (!t) return;
+
+          if (isWordListPara) {
+            const ordMatch = t.replace(/^\*\*/, '').match(/^(\d+)[.)]\s+(.+)$/);
+            if (ordMatch) {
+              blocks.push({ type: 'list', text: t });
+            } else {
+              blocks.push({ type: 'list', text: `• ${stripWordBulletPrefix(t)}` });
+            }
+          } else {
+            blocks.push({ type: 'p', text: t });
+          }
+          return;
+        }
+
+        if (tag === 'table' || tag === 'tbody' || tag === 'thead') {
+          flushInline();
+          walkBlocks(node);
+          return;
+        }
+
+        inlineBuffer += walkInline(node, isBoldNode(node));
+      });
+
+      flushInline();
+    };
+
+    walkBlocks(doc.body);
+
+    // Join consecutive list blocks tightly; separate paragraphs from everything else with a blank line
+    let result = '';
+    blocks.forEach((blk, idx) => {
+      if (idx === 0) {
+        result = blk.text;
+        return;
+      }
+      const prev = blocks[idx - 1];
+      if (prev.type === 'list' && blk.type === 'list') {
+        result += '\n' + blk.text;
+      } else {
+        result += '\n\n' + blk.text;
+      }
+    });
+
+    // Final cleanup: merge adjacent bold spans caused by split DOM text nodes (e.g. **Glass:** **8 mm** stays clean)
+    return result
+      .replace(/\*\*([^*]+)\*\*\s+\*\*([^*]+)\*\*/g, '**$1 $2**')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+  };
+
+  // Normalize plain-text pastes (from PDFs, Notepad, Markdown copy buttons)
+  const normalizePlainPasteText = (plain) => {
+    const normalized = (plain || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/\u00A0/g, ' ');
+    // Merge standalone bullet glyph line with the following line (common PDF copy quirk)
+    const lines = normalized.split('\n');
+    const out = [];
+    for (let i = 0; i < lines.length; i++) {
+      const trimmed = lines[i].trim();
+      if (/^[•·◦▪●■◆◇○‣⁃\uF0B7\uF0A7]$/.test(trimmed) && i + 1 < lines.length && lines[i + 1].trim()) {
+        out.push(`• ${lines[i + 1].trim()}`);
+        i += 1;
+      } else if (/^\s*[·◦▪●■◆◇○‣⁃\uF0B7\uF0A7]\s+/.test(lines[i])) {
+        out.push(lines[i].replace(/^\s*[·◦▪●■◆◇○‣⁃\uF0B7\uF0A7]\s+/, '• '));
+      } else {
+        out.push(lines[i]);
+      }
+    }
+    return out.join('\n').replace(/\n{3,}/g, '\n\n');
+  };
+
+  const handleSmartPaste = (e, currentVal, onChangeVal) => {
+    const clipboard = e.clipboardData;
+    if (!clipboard) return;
+    const html = clipboard.getData('text/html');
+    const plain = clipboard.getData('text/plain');
+
+    let converted = '';
+    if (html && html.trim()) {
+      converted = convertHtmlToFormattedText(html);
+    }
+    // Fall back to plain text if HTML produced nothing useful
+    if (!converted) {
+      converted = normalizePlainPasteText(plain);
+    }
+    if (!converted) return;
+
+    e.preventDefault();
+    const el = e.target;
+    const value = currentVal || '';
+    const start = el.selectionStart ?? value.length;
+    const end = el.selectionEnd ?? value.length;
+    const nextValue = value.slice(0, start) + converted + value.slice(end);
+    const nextCursor = start + converted.length;
+
+    onChangeVal(nextValue);
+    requestAnimationFrame(() => {
+      try {
+        el.focus();
+        el.setSelectionRange(nextCursor, nextCursor);
+      } catch {}
+    });
+  };
+
   // Quick formatting helper for description textareas (bullets, numbered list, bold)
   const applyTextFormat = (textareaId, currentVal, onChangeVal, mode) => {
     const el = document.getElementById(textareaId);
@@ -2641,7 +2911,8 @@ Quote:
                   rows="5"
                   value={activeQuote.desc || ''}
                   onChange={(e) => updateQuoteField('desc', e.target.value)}
-                  placeholder="Summarize the scope of work... Paste paragraphs, blank lines, • / - bullets, 1. lists, or **bold** text."
+                  onPaste={(e) => handleSmartPaste(e, activeQuote.desc, (v) => updateQuoteField('desc', v))}
+                  placeholder="Summarize the scope of work... Paste directly from ChatGPT, Claude, Gemini, Word, or Google Docs!"
                   className="input-field font-sans"
                   style={{ padding: '8px 10px', fontSize: '11.5px', lineHeight: '1.5', minHeight: '110px', resize: 'vertical' }}
                 />
@@ -2827,7 +3098,8 @@ Quote:
                             rows="3"
                             value={item.desc}
                             onChange={(e) => handleUpdateItem(idx, 'desc', e.target.value)}
-                            placeholder="Paste text, line gaps, • / - bullets, or **bold**..."
+                            onPaste={(e) => handleSmartPaste(e, item.desc, (v) => handleUpdateItem(idx, 'desc', v))}
+                            placeholder="Paste directly from ChatGPT, Claude, Gemini, Word, or Google Docs..."
                             className="input-field font-sans"
                             style={{ padding: '6px 10px', fontSize: '11px', lineHeight: '1.5', minHeight: '72px', resize: 'vertical' }}
                           />
