@@ -71,7 +71,13 @@ Rules:
   Example: "frameless glass partition" → specs: ["Frameless", "Toughened", "Clear Glass"].`;
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState('form'); // 'ai', 'form', 'history', 'clients', 'settings'
+  const [activeTab, setActiveTab] = useState('form'); // 'ai', 'form', 'history', 'clients'
+  const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [settingsModalTab, setSettingsModalTab] = useState('defaults');
+  const openSettings = (tab = 'defaults') => {
+    setSettingsModalTab(tab);
+    setShowSettingsModal(true);
+  };
   const [isDirty, setIsDirty] = useState(false);
   const [quotes, setQuotes] = useState([]);
   const [clients, setClients] = useState([]);
@@ -1359,7 +1365,8 @@ Quote:
         'No AI API Key is configured yet.\n\nPress OK to open Settings → AI Keys and add your key (Gemini / OpenAI / Claude / Grok), or Cancel to preview with demo simulator data.'
       );
       if (openSettings) {
-        setActiveTab('settings');
+        setSettingsModalTab('gemini');
+        setShowSettingsModal(true);
       } else {
         simulateAI(aiPrompt);
       }
@@ -2194,8 +2201,8 @@ Quote:
 
         {isAdmin && (
           <div 
-            onClick={() => navigateToTab('settings')}
-            className={`nav-item ${activeTab === 'settings' ? 'active' : ''}`}
+            onClick={() => openSettings('defaults')}
+            className={`nav-item ${showSettingsModal ? 'active' : ''}`}
             data-tooltip="Settings"
           >
             <SettingsIcon size={20} />
@@ -2402,7 +2409,7 @@ Quote:
                     return (
                       <button
                         type="button"
-                        onClick={() => navigateToTab('settings')}
+                        onClick={() => openSettings('gemini')}
                         style={{
                           fontSize: '9px',
                           fontWeight: '700',
@@ -3710,7 +3717,7 @@ Quote:
                 onDeleteQuote={handleDeleteQuote}
                 onCreateNewQuote={handleResetQuote}
                 onToggleStatus={handleToggleQuoteStatus}
-                onViewSettings={() => setActiveTab('settings')}
+                onViewSettings={() => openSettings('defaults')}
                 onViewClients={() => setActiveTab('clients')}
                 isAdmin={isAdmin}
                 canDelete={canDeleteQuotes}
@@ -3741,40 +3748,33 @@ Quote:
           </div>
         )}
 
-        {/* PANEL: SYSTEM SETTINGS */}
-        {activeTab === 'settings' && (
-          <div className="flex flex-col flex-1 min-h-0 overflow-hidden animate-fade-in">
-            <div className="panel-header">
-              <h2><span>System</span> Settings</h2>
-              <p>Manage default notes, catalog prices, API keys, and logo.</p>
-            </div>
-            
-            <div className="panel-body overflow-y-auto">
-              <Settings 
-                settings={settings}
-                onSaveSettings={handleSaveSettingsConfig}
-                onBack={() => setActiveTab('form')}
-                currentUserEmail={userEmail}
-                isAdmin={isAdmin}
-                isSuperAdmin={isSuperAdmin}
-                quotes={quotes}
-                clients={clients}
-                onDataRestored={loadData}
-                onLogout={async () => {
-                  if (activeTab === 'form' && isDirty) {
-                    const confirmLeave = window.confirm("You have unsaved changes in your active quote. If you log out, you will lose your unsaved edits. Are you sure you want to proceed?");
-                    if (!confirmLeave) return;
-                  }
-                  await forceLogout();
-                  setSession(null);
-                  setIsOfflineMode(false);
-                }}
-              />
-            </div>
-          </div>
-        )}
-
       </div>
+      )}
+
+      {/* SETTINGS MODAL DIALOG (Centered pop-up over softly blurred backdrop) */}
+      {showSettingsModal && isAdmin && (
+        <Settings
+          settings={settings}
+          onSaveSettings={handleSaveSettingsConfig}
+          onClose={() => setShowSettingsModal(false)}
+          initialTab={settingsModalTab}
+          currentUserEmail={userEmail}
+          isAdmin={isAdmin}
+          isSuperAdmin={isSuperAdmin}
+          quotes={quotes}
+          clients={clients}
+          onDataRestored={loadData}
+          onLogout={async () => {
+            if (isDirty) {
+              const confirmLeave = window.confirm("You have unsaved changes in your active quote. If you log out, you will lose your unsaved edits. Are you sure you want to proceed?");
+              if (!confirmLeave) return;
+            }
+            setShowSettingsModal(false);
+            await forceLogout();
+            setSession(null);
+            setIsOfflineMode(false);
+          }}
+        />
       )}
 
       {/* 3. RIGHT PREVIEW PANE (Flex fill, viewport preview canvas) */}
