@@ -4,7 +4,7 @@ import {
   Sparkles, FileText, History, Users, Settings as SettingsIcon, 
   Plus, Printer, Save, Database, Trash2, Copy, Trash, ArrowRight,
   TrendingUp, Clock, CheckCircle, ChevronUp, ChevronDown, LogOut, WifiOff,
-  Upload, X
+  Upload, X, Share2, Link2, MessageCircle, Mail, Eye, ExternalLink
 } from 'lucide-react';
 import { 
   getQuotes, saveQuote, deleteQuote, 
@@ -13,9 +13,11 @@ import {
   getCachedSettingsSync, syncLocalDataToCloud,
   restoreAllLocalDataBackup, forceLogout,
   getTeamRoles, getNextSeqQuoteNumber, SUPER_ADMIN_EMAIL,
-  checkAIProxyStatus, callAIProxy, ensureClientInRegistry
+  checkAIProxyStatus, callAIProxy, ensureClientInRegistry,
+  createQuoteShareLink, normalizePhoneDigits
 } from './utils/db';
 import DocumentPreview from './components/DocumentPreview';
+import PublicQuoteView from './components/PublicQuoteView';
 import Clients from './components/Clients';
 import Settings from './components/Settings';
 import Dashboard from './components/Dashboard';
@@ -78,7 +80,19 @@ Rules:
   Example: "frameless glass partition" → specs: ["Frameless", "Toughened", "Clear Glass"].`;
 
 export default function App() {
+  const urlParams = new URLSearchParams(window.location.search);
+  const publicViewToken = urlParams.get('view');
+  const publicIsPreview = urlParams.get('preview') === '1';
+  if (publicViewToken) {
+    return <PublicQuoteView token={publicViewToken} isPreview={publicIsPreview} />;
+  }
+  return <QuoteBuilderApp />;
+}
+
+function QuoteBuilderApp() {
   const [activeTab, setActiveTab] = useState('form'); // 'ai', 'form', 'history', 'clients'
+  const [showShareMenu, setShowShareMenu] = useState(false);
+  const [shareState, setShareState] = useState({ loading: false, url: '', token: '', error: '', copied: '' });
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [settingsModalTab, setSettingsModalTab] = useState('defaults');
   const openSettings = (tab = 'defaults') => {
@@ -1991,6 +2005,102 @@ Quote:
     saveSettings(updated);
     setSettings(updated);
     alert('Logo reset to default SVG wordmark.');
+  };
+
+  // Build ready-to-send cover message for WhatsApp / Email
+  const buildShareMessage = (q, shareUrl) => {
+    const recipient = q.contact_person?.trim() || q.client_name?.trim() || 'there';
+    const qNum = q.quote_number || 'Quote';
+    const subjectLine = q.reference ? ` for *${q.reference}*` : '';
+    const totalStr = `₹${Math.round(parseFloat(q.total) || 0).toLocaleString('en-IN')}`;
+    const validityStr = q.validity ? `\nValid for: ${q.validity}` : '';
+    const linkBlock = shareUrl ? `\n\nView & Download Quote:\n${shareUrl}` : '';
+    return `Hi ${recipient},\n\nPlease find our quote *${qNum}*${subjectLine}.\nTotal Value (incl. GST): *${totalStr}*${validityStr}${linkBlock}\n\nLet us know if you have any questions or would like to discuss!\n\nRegards,\nMeaven Designs`;
+  };
+
+  const handleOpenShareMenu = async () => {
+    if (showShareMenu) {
+      setShowShareMenu(false);
+      return;
+    }
+    const target = previewQuote || activeQuote;
+    setShowShareMenu(true);
+    setShareState({ loading: true, url: '', token: target.share_token || '', error: '', copied: '' });
+
+    const isCloudSaved = target.id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(target.id);
+    if (!isCloudSaved) {
+      setShareState({
+        loading: false,
+        url: '',
+        token: '',
+        error: 'Save this quote to the cloud first to generate a trackable view link (you can still copy the message below).',
+        copied: ''
+      });
+      return;
+    }
+
+    try {
+      const res = await createQuoteShareLink(target.id);
+      setShareState({
+        loading: false,
+        url: res.url,
+        token: res.token,
+        view_count: res.view_count,
+        last_viewed_at: res.last_viewed_at,
+        error: '',
+        copied: ''
+      });
+      if (!previewQuote) {
+        setActiveQuote(prev => ({ ...prev, share_token: res.token, view_count: res.view_count, last_viewed_at: res.last_viewed_at }));
+      } else {
+        setPreviewQuote(prev => ({ ...prev, share_token: res.token, view_count: res.view_count, last_viewed_at: res.last_viewed_at }));
+      }
+      setQuotes(prev => prev.map(q => q.id === target.id ? { ...q, share_token: res.token, view_count: res.view_count, last_viewed_at: res.last_viewed_at } : q));
+    } catch (err) {
+      setShareState({
+        loading: false,
+        url: '',
+        token: '',
+        error: err.message || 'Could not generate trackable link.',
+        copied: ''
+      });
+    }
+  };
+
+  const handleCopyText = async (text, label) => {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    setShareState(prev => ({ ...prev, copied: label }));
+    setTimeout(() => setShareState(prev => ({ ...prev, copied: '' })), 2000);
+  };
+
+  const handleOpenWhatsApp = (target, shareUrl) => {
+    const msg = buildShareMessage(target, shareUrl).replace(/\*/g, '');
+    const waText = encodeURIComponent(msg);
+    const digits = normalizePhoneDigits(target.client_phone);
+    const fullPhone = digits ? (digits.length === 10 ? `91${digits}` : digits) : '';
+    const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
+    const waUrl = isMobile
+      ? `https://wa.me/${fullPhone}?text=${waText}`
+      : (fullPhone
+          ? `https://web.whatsapp.com/send?phone=${fullPhone}&text=${waText}`
+          : `https://web.whatsapp.com/send?text=${waText}`);
+    window.open(waUrl, '_blank', 'noopener,noreferrer');
+  };
+
+  const handleOpenEmail = (target, shareUrl) => {
+    const to = (target.client_email || '').trim();
+    const subject = `Quote ${target.quote_number || ''}${target.reference ? ` — ${target.reference}` : ''} | Meaven Designs`;
+    const body = buildShareMessage(target, shareUrl).replace(/\*/g, '');
+    window.location.href = `mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
   };
 
   const handlePrint = async () => {
@@ -4015,15 +4125,219 @@ Quote:
           <DocumentPreview quote={previewQuote || activeQuote} settings={settings} clients={clients} />
         </div>
 
-        {/* Bottom bar: Print / Save PDF button (full width, navy fill) */}
+        {/* Bottom bar: Share (trackable link + WA + Email) + Print / Save PDF */}
         {!isPrinting && (
-          <div className="bottom-print-bar no-print">
-            <button
-              onClick={handlePrint}
-              className="print-btn"
-            >
-              <Printer size={14} /> Print / Save PDF
-            </button>
+          <div className="bottom-print-bar no-print" style={{ gap: '10px' }}>
+            {(() => {
+              const target = previewQuote || activeQuote;
+              return (
+                <div style={{ position: 'relative', display: 'flex', width: '100%', maxWidth: '820px', gap: '10px' }}>
+                  <button
+                    type="button"
+                    onClick={handleOpenShareMenu}
+                    style={{
+                      background: '#FFFFFF',
+                      color: '#12213F',
+                      border: '1.5px solid #D6C49A',
+                      padding: '14px 20px',
+                      fontFamily: 'Inter, sans-serif',
+                      fontSize: '12px',
+                      fontWeight: '700',
+                      textTransform: 'uppercase',
+                      letterSpacing: '0.07em',
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '7px',
+                      borderRadius: '8px',
+                      whiteSpace: 'nowrap',
+                      boxShadow: '0 2px 8px rgba(18,33,63,0.06)'
+                    }}
+                  >
+                    <Share2 size={14} style={{ color: '#B8933E' }} /> Share &amp; Track
+                  </button>
+
+                  {showShareMenu && (
+                    <div style={{
+                      position: 'absolute',
+                      bottom: 'calc(100% + 12px)',
+                      left: 0,
+                      width: '360px',
+                      maxWidth: '92vw',
+                      background: '#FFFFFF',
+                      border: '1px solid #EAE5D8',
+                      borderRadius: '14px',
+                      boxShadow: '0 16px 48px rgba(13,27,51,0.22)',
+                      padding: '16px',
+                      zIndex: 999,
+                      textAlign: 'left',
+                      fontFamily: 'Inter, sans-serif'
+                    }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
+                        <div>
+                          <div style={{ fontSize: '12px', fontWeight: 800, color: '#12213F' }}>Share Quote</div>
+                          <div style={{ fontSize: '10px', color: '#6B7280' }}>{target.quote_number || 'Draft'} · {target.client_name || 'No client'}</div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setShowShareMenu(false)}
+                          style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#6B7280', padding: '2px' }}
+                        >
+                          <X size={15} />
+                        </button>
+                      </div>
+
+                      {shareState.loading ? (
+                        <div style={{ fontSize: '11.5px', color: '#6B7280', padding: '10px 0' }}>
+                          Generating trackable quote link…
+                        </div>
+                      ) : shareState.url ? (
+                        <div style={{
+                          background: '#FAF9F6',
+                          border: '1px solid #EAE5D8',
+                          borderRadius: '8px',
+                          padding: '9px 10px',
+                          marginBottom: '12px'
+                        }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '5px' }}>
+                            <span style={{ fontSize: '9px', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.06em', color: '#6B7280' }}>
+                              Trackable Link
+                            </span>
+                            <span style={{
+                              fontSize: '9.5px',
+                              fontWeight: 700,
+                              color: (shareState.view_count || 0) > 0 ? '#065F46' : '#6B7280',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '3px'
+                            }}>
+                              <Eye size={10} />
+                              {(shareState.view_count || 0) > 0 ? `Viewed ${shareState.view_count}×` : 'Not opened yet'}
+                            </span>
+                          </div>
+                          <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                            <input
+                              type="text"
+                              readOnly
+                              value={shareState.url}
+                              style={{
+                                flex: 1,
+                                fontSize: '10.5px',
+                                fontFamily: 'JetBrains Mono, monospace',
+                                padding: '5px 7px',
+                                borderRadius: '6px',
+                                border: '1px solid #E2DFD8',
+                                background: '#FFFFFF',
+                                color: '#12213F',
+                                minWidth: 0
+                              }}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => handleCopyText(shareState.url, 'link')}
+                              className="btn-outline"
+                              style={{ width: 'auto', padding: '5px 9px', fontSize: '10.5px' }}
+                            >
+                              {shareState.copied === 'link' ? 'Copied!' : 'Copy'}
+                            </button>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => window.open(`${shareState.url}&preview=1`, '_blank', 'noopener,noreferrer')}
+                            style={{
+                              marginTop: '6px',
+                              background: 'none',
+                              border: 'none',
+                              padding: 0,
+                              fontSize: '10px',
+                              fontWeight: 600,
+                              color: '#B8933E',
+                              cursor: 'pointer',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '4px'
+                            }}
+                          >
+                            <ExternalLink size={10} /> Preview client view (won't count as open)
+                          </button>
+                        </div>
+                      ) : shareState.error ? (
+                        <div style={{
+                          background: '#FFFBEB',
+                          border: '1px solid #FDE68A',
+                          color: '#92400E',
+                          fontSize: '10.5px',
+                          borderRadius: '8px',
+                          padding: '8px 10px',
+                          marginBottom: '12px',
+                          lineHeight: 1.4
+                        }}>
+                          {shareState.error}
+                        </div>
+                      ) : null}
+
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '7px' }}>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyText(buildShareMessage(target, shareState.url), 'msg')}
+                          className="btn"
+                          style={{ padding: '9px 12px', fontSize: '11.5px' }}
+                        >
+                          <Link2 size={13} />
+                          {shareState.copied === 'msg' ? 'Message Copied! Paste in Opera / Gmail' : 'Copy Message + Link'}
+                        </button>
+
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '7px' }}>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenWhatsApp(target, shareState.url)}
+                            className="btn-outline"
+                            style={{ width: '100%', padding: '8px 10px', fontSize: '11px', color: '#047857', borderColor: '#A7F3D0', background: '#ECFDF5' }}
+                          >
+                            <MessageCircle size={13} /> WhatsApp
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEmail(target, shareState.url)}
+                            className="btn-outline"
+                            style={{ width: '100%', padding: '8px 10px', fontSize: '11px' }}
+                          >
+                            <Mail size={13} /> New Email
+                          </button>
+                        </div>
+
+                        {target.client_phone && (
+                          <button
+                            type="button"
+                            onClick={() => handleCopyText(target.client_phone, 'phone')}
+                            style={{
+                              background: 'none',
+                              border: 'none',
+                              color: '#4B5563',
+                              fontSize: '10.5px',
+                              fontWeight: 600,
+                              cursor: 'pointer',
+                              padding: '4px 0'
+                            }}
+                          >
+                            {shareState.copied === 'phone' ? 'Phone copied!' : `Copy client phone: ${target.client_phone}`}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  <button
+                    onClick={handlePrint}
+                    className="print-btn"
+                    style={{ flex: 1, maxWidth: 'none' }}
+                  >
+                    <Printer size={14} /> Print / Save PDF
+                  </button>
+                </div>
+              );
+            })()}
           </div>
         )}
       </div>

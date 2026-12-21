@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { Plus, Search, Copy, Edit3, Trash2 } from 'lucide-react';
+import { Plus, Search, Copy, Edit3, Trash2, Eye } from 'lucide-react';
 
 /* ─── Main Dashboard ──────────────────────────────────────────────────────── */
 export default function Dashboard({ 
@@ -345,6 +345,42 @@ function QuoteCard({ q, formatDate, previewQuote, onPreview, onEdit, onDuplicate
           {q.contact_person && (
             <div style={{ fontSize: '10.5px', color: '#8A6417', fontWeight: 600, marginTop: '1px' }}>
               Attn: {q.contact_person}
+            </div>
+          )}
+          {(q.share_token || (Number(q.view_count) || 0) > 0) && (
+            <div style={{ marginTop: '4px' }}>
+              {(Number(q.view_count) || 0) > 0 ? (
+                <span style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  fontSize: '9.5px',
+                  fontWeight: 700,
+                  color: '#065F46',
+                  background: '#ECFDF5',
+                  border: '1px solid #A7F3D0',
+                  padding: '2px 7px',
+                  borderRadius: '100px'
+                }}>
+                  <Eye size={10} />
+                  Viewed {q.view_count}×{q.last_viewed_at ? ` · ${new Date(q.last_viewed_at).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}` : ''}
+                </span>
+              ) : (
+                <span style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  fontSize: '9.5px',
+                  fontWeight: 600,
+                  color: '#6B7280',
+                  background: '#F3F4F6',
+                  border: '1px solid #E5E7EB',
+                  padding: '2px 7px',
+                  borderRadius: '100px'
+                }}>
+                  Link shared · Not opened yet
+                </span>
+              )}
             </div>
           )}
         </div>

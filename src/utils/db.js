@@ -1203,6 +1203,41 @@ export async function callAIProxy(payload) {
   }
 }
 
+// --- PUBLIC SHARE LINK & VIEW TRACKING (Supabase Edge Function: quote-view) ---
+export async function createQuoteShareLink(quoteId) {
+  const supabase = getSupabase();
+  if (!supabase || localStorage.getItem('meaven_offline_mode') === 'true') {
+    throw new Error('Please connect and sign in to Supabase to create a trackable share link.');
+  }
+  const { data: { session } } = await supabase.auth.getSession();
+  if (!session) {
+    throw new Error('Please sign in first to create a trackable share link.');
+  }
+  const { data, error } = await supabase.functions.invoke('quote-view', {
+    body: { action: 'create_link', quoteId }
+  });
+  if (error) {
+    if (error.context && typeof error.context.json === 'function') {
+      const errBody = await error.context.json().catch(() => null);
+      if (errBody?.error) throw new Error(errBody.error);
+    }
+    throw new Error(error.message || 'Could not create share link (make sure quote-view Edge Function is deployed).');
+  }
+  if (!data?.ok || !data?.token) {
+    throw new Error(data?.error || 'Could not generate share link.');
+  }
+  const baseUrl = window.location.origin.includes('localhost')
+    ? window.location.origin
+    : 'https://quotes.meaven.in';
+  return {
+    token: data.token,
+    url: `${baseUrl}/?view=${data.token}`,
+    view_count: data.view_count || 0,
+    first_viewed_at: data.first_viewed_at || null,
+    last_viewed_at: data.last_viewed_at || null
+  };
+}
+
 // Emergency Restore All Data Backup from localStorage
 export function restoreAllLocalDataBackup() {
   const localQuotes = getLocalQuotes();

@@ -60,6 +60,13 @@ ALTER TABLE public.ai_quotes ADD COLUMN IF NOT EXISTS show_discount_pct BOOLEAN 
 ALTER TABLE public.ai_quotes ADD COLUMN IF NOT EXISTS client_phone TEXT;
 ALTER TABLE public.ai_quotes ADD COLUMN IF NOT EXISTS client_email TEXT;
 ALTER TABLE public.ai_quotes ADD COLUMN IF NOT EXISTS client_address TEXT;
+ALTER TABLE public.ai_quotes ADD COLUMN IF NOT EXISTS contact_person TEXT;
+ALTER TABLE public.ai_quotes ADD COLUMN IF NOT EXISTS share_token TEXT;
+ALTER TABLE public.ai_quotes ADD COLUMN IF NOT EXISTS view_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE public.ai_quotes ADD COLUMN IF NOT EXISTS first_viewed_at TIMESTAMPTZ;
+ALTER TABLE public.ai_quotes ADD COLUMN IF NOT EXISTS last_viewed_at TIMESTAMPTZ;
+
+CREATE UNIQUE INDEX IF NOT EXISTS ai_quotes_share_token_unique_idx ON public.ai_quotes (share_token) WHERE share_token IS NOT NULL;
 
 -- Prevent duplicate quote numbers across devices (only creates index if no duplicates currently exist)
 DO $$
