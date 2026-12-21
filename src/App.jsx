@@ -13,7 +13,7 @@ import {
   getCachedSettingsSync, syncLocalDataToCloud,
   restoreAllLocalDataBackup, forceLogout,
   getTeamRoles, getNextSeqQuoteNumber, SUPER_ADMIN_EMAIL,
-  checkAIProxyStatus, callAIProxy
+  checkAIProxyStatus, callAIProxy, ensureClientInRegistry
 } from './utils/db';
 import DocumentPreview from './components/DocumentPreview';
 import Clients from './components/Clients';
@@ -27,6 +27,10 @@ Read the raw input text and output ONLY a valid JSON object with this exact sche
 
 {
   "client_name": "",
+  "contact_person": "",
+  "client_phone": "",
+  "client_email": "",
+  "client_address": "",
   "gstin": "",
   "quote_number": "",
   "date": "today's date in DD MMM YYYY",
@@ -60,6 +64,8 @@ Read the raw input text and output ONLY a valid JSON object with this exact sche
 }
 
 Rules:
+- If the quote is for an individual at a company (e.g., "Rahul from ABC Interiors Pvt Ltd"), put the company name in client_name ("ABC Interiors Pvt Ltd") and the person's name in contact_person ("Rahul"). Otherwise leave contact_person empty.
+- Extract any phone number, email address, or billing address into client_phone, client_email, and client_address.
 - If the user specifies a comparison (what client asked vs what you are offering), populate client_spec and our_offer per item. Otherwise leave them empty.
 - Default payment_schedule to the 50/45/5 split unless the user specifies otherwise.
 - If no GST is mentioned, do not add it — leave it for the UI to calculate.
@@ -191,6 +197,7 @@ export default function App() {
   const [activeQuote, setActiveQuote] = useState({
     quote_number: 'MEA-' + new Date().getFullYear() + '-0001',
     client_name: '',
+    contact_person: '',
     gstin: '',
     date: new Date().toISOString().split('T')[0],
     validity: '15 Days',
@@ -732,15 +739,17 @@ export default function App() {
     }
   };
 
-  // Saved client dropdown selection handler (also auto-fills phone, email, address & client_id)
+  // Saved client dropdown selection handler (fills company/name, contact person, phone, email, address & client_id)
   const handleClientSelect = (clientId) => {
     if (!clientId) return;
     const client = clients.find(c => c.id === clientId);
     if (client) {
+      const hasCompany = Boolean(client.company && client.company.trim());
       setActiveQuote(prev => ({
         ...prev,
         client_id: client.id,
-        client_name: client.name,
+        client_name: hasCompany ? client.company.trim() : client.name,
+        contact_person: hasCompany ? client.name : '',
         gstin: client.gstin || '',
         client_phone: client.phone || '',
         client_email: client.email || '',
@@ -1890,24 +1899,46 @@ Quote:
     }
   };
 
-  // Save current quote draft
+  // Save current quote draft (enforces Phone OR Email and auto-saves/links client in Clients Registry)
   const handleSaveQuoteDraft = async () => {
     if (isSaving) return;
-    if (!activeQuote.client_name.trim()) {
-      alert('Billed To (Client Name) is required before saving.');
+    if (!activeQuote.client_name?.trim()) {
+      alert('Billed To (Company / Client Name) is required before saving.');
+      return;
+    }
+    const hasPhone = Boolean(activeQuote.client_phone?.trim());
+    const hasEmail = Boolean(activeQuote.client_email?.trim());
+    if (!hasPhone && !hasEmail) {
+      alert('Please enter either a Phone Number or Email Address before saving.\n\nThis prevents duplicate clients when two different customers share the same name.');
+      const el = document.getElementById('quoteClientPhoneInput');
+      if (el) el.focus();
       return;
     }
     setIsSaving(true);
     try {
-      const saved = await saveQuote(activeQuote);
+      // Auto-save or link client in Clients Registry (matched by phone OR email)
+      let quoteToSave = { ...activeQuote };
+      try {
+        const savedClient = await ensureClientInRegistry(quoteToSave, clients);
+        if (savedClient?.id) {
+          quoteToSave.client_id = savedClient.id;
+        }
+      } catch (clientErr) {
+        console.warn('Could not auto-save client to registry:', clientErr);
+      }
+
+      const saved = await saveQuote(quoteToSave);
       if (saved) {
-        setActiveQuote(saved);
+        setActiveQuote({
+          ...saved,
+          contact_person: saved.contact_person || quoteToSave.contact_person || ''
+        });
         setIsDirty(false);
         if (saved._isLocalFallback) {
           const reason = saved._syncError ? `\n\nReason: ${saved._syncError}` : '';
           alert(`Warning: Quote saved to local browser cache ONLY (Failed to sync to Supabase cloud database).${reason}`);
         } else {
-          alert('Quote saved successfully to cloud database!');
+          alert('Quote & client saved successfully to cloud database!');
         }
       } else {
         alert('Error: Failed to save quote.');
@@ -1966,9 +1997,24 @@ Quote:
     const targetQuote = previewQuote || activeQuote;
     // Automatically save the draft first if we are editing and a client name is entered
     if (!previewQuote && activeQuote.client_name?.trim()) {
-      const saved = await saveQuote(activeQuote);
+      const hasPhone = Boolean(activeQuote.client_phone?.trim());
+      const hasEmail = Boolean(activeQuote.client_email?.trim());
+      if (!hasPhone && !hasEmail) {
+        alert('Please enter either a Phone Number or Email Address before saving & printing.\n\nThis prevents duplicate clients in your Clients Registry.');
+        const el = document.getElementById('quoteClientPhoneInput');
+        if (el) el.focus();
+        return;
+      }
+      let quoteToSave = { ...activeQuote };
+      try {
+        const savedClient = await ensureClientInRegistry(quoteToSave, clients);
+        if (savedClient?.id) quoteToSave.client_id = savedClient.id;
+      } catch (clientErr) {
+        console.warn('Could not auto-save client before print:', clientErr);
+      }
+      const saved = await saveQuote(quoteToSave);
       if (saved) {
-        setActiveQuote(saved);
+        setActiveQuote({ ...saved, contact_person: saved.contact_person || quoteToSave.contact_person || '' });
         if (saved._isLocalFallback) {
           const reason = saved._syncError ? `\n\nReason: ${saved._syncError}` : '';
           alert(`Warning: Before printing, your quote saved to local browser cache ONLY (cloud sync failed).${reason}`);
@@ -2934,35 +2980,107 @@ Quote:
                 <div className="form-group mb-0">
                   <label className="input-label">Select Saved Contact</label>
                   <select
+                    value={activeQuote.client_id || ''}
                     onChange={(e) => handleClientSelect(e.target.value)}
                     className="input-field cursor-pointer"
                   >
                     <option value="">-- Select repeat client --</option>
-                    {clients.map(c => (
-                      <option key={c.id} value={c.id}>{c.name} {c.company ? `(${c.company})` : ''}</option>
-                    ))}
+                    {clients.map(c => {
+                      const mainLabel = c.company ? `${c.company} — ${c.name}` : c.name;
+                      const identifier = c.phone || c.email || '';
+                      return (
+                        <option key={c.id} value={c.id}>
+                          {identifier ? `${mainLabel} (${identifier})` : mainLabel}
+                        </option>
+                      );
+                    })}
                   </select>
                 </div>
 
                 <div className="grid grid-cols-2 gap-3">
                   <div className="form-group mb-0">
-                    <label className="input-label">Billed To (Client) *</label>
+                    <label className="input-label">Billed To (Company / Client) *</label>
                     <input 
                       type="text"
-                      value={activeQuote.client_name}
+                      value={activeQuote.client_name || ''}
                       onChange={(e) => updateQuoteField('client_name', e.target.value)}
-                      placeholder="Client Name"
+                      placeholder="e.g. ABC Interiors Pvt Ltd"
                       className="input-field"
                     />
                   </div>
                   <div className="form-group mb-0">
+                    <label className="input-label">Contact Person (Attn.)</label>
+                    <input 
+                      type="text"
+                      value={activeQuote.contact_person || ''}
+                      onChange={(e) => updateQuoteField('contact_person', e.target.value)}
+                      placeholder="e.g. Rahul (optional)"
+                      className="input-field"
+                    />
+                  </div>
+                </div>
+
+                {/* Mandatory Contact Identifier: Phone OR Email */}
+                <div style={{
+                  padding: '10px',
+                  borderRadius: '8px',
+                  background: (activeQuote.client_phone?.trim() || activeQuote.client_email?.trim()) ? '#F8FAFC' : '#FFFBEB',
+                  border: `1px solid ${(activeQuote.client_phone?.trim() || activeQuote.client_email?.trim()) ? '#E2E8F0' : '#FCD34D'}`
+                }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+                    <span style={{ fontSize: '9px', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.06em', color: (activeQuote.client_phone?.trim() || activeQuote.client_email?.trim()) ? '#475569' : '#B45309' }}>
+                      Unique Client ID (Enter Phone or Email) *
+                    </span>
+                    {!(activeQuote.client_phone?.trim() || activeQuote.client_email?.trim()) && (
+                      <span style={{ fontSize: '9px', fontWeight: 700, color: '#B45309' }}>Required to save</span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="form-group mb-0">
+                      <label className="input-label" style={{ fontSize: '8.5px' }}>Phone Number</label>
+                      <input
+                        id="quoteClientPhoneInput"
+                        type="tel"
+                        value={activeQuote.client_phone || ''}
+                        onChange={(e) => updateQuoteField('client_phone', e.target.value)}
+                        placeholder="+91 98765 43210"
+                        className="input-field font-mono"
+                        style={{ padding: '6px 8px', fontSize: '11.5px' }}
+                      />
+                    </div>
+                    <div className="form-group mb-0">
+                      <label className="input-label" style={{ fontSize: '8.5px' }}>Email Address</label>
+                      <input
+                        type="email"
+                        value={activeQuote.client_email || ''}
+                        onChange={(e) => updateQuoteField('client_email', e.target.value)}
+                        placeholder="rahul@company.com"
+                        className="input-field"
+                        style={{ padding: '6px 8px', fontSize: '11.5px' }}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="form-group mb-0">
                     <label className="input-label">Client GSTIN</label>
                     <input 
                       type="text"
-                      value={activeQuote.gstin}
+                      value={activeQuote.gstin || ''}
                       onChange={(e) => updateQuoteField('gstin', e.target.value)}
                       placeholder="29AAMCM..."
                       className="input-field font-mono uppercase"
+                    />
+                  </div>
+                  <div className="form-group mb-0">
+                    <label className="input-label">Address (Optional)</label>
+                    <input
+                      type="text"
+                      value={activeQuote.client_address || ''}
+                      onChange={(e) => updateQuoteField('client_address', e.target.value)}
+                      placeholder="Site / billing address"
+                      className="input-field"
                     />
                   </div>
                 </div>

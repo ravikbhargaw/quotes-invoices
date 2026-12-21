@@ -40,6 +40,9 @@ export default function Dashboard({
       const matchesSearch =
         q.quote_number?.toLowerCase().includes(searchTerm.toLowerCase()) ||
         q.client_name?.toLowerCase().includes(searchTerm.toLowerCase()) ||
+        (q.contact_person && q.contact_person.toLowerCase().includes(searchTerm.toLowerCase())) ||
+        (q.client_phone && q.client_phone.toLowerCase().includes(searchTerm.toLowerCase())) ||
+        (q.client_email && q.client_email.toLowerCase().includes(searchTerm.toLowerCase())) ||
         (q.reference && q.reference.toLowerCase().includes(searchTerm.toLowerCase()));
       const matchesStatus = statusFilter === 'All' || q.status === statusFilter;
       const matchesFormat = formatFilter === 'All' || (q.format || 'proposal') === formatFilter;
@@ -325,18 +328,25 @@ function QuoteCard({ q, formatDate, previewQuote, onPreview, onEdit, onDuplicate
 
       {/* ── Row 2: Customer name (left, truncating) + Date (right, no-wrap) ── */}
       <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: '10px', marginBottom: '8px' }}>
-        <div style={{
-          fontFamily:    'Plus Jakarta Sans, sans-serif',
-          fontWeight:     700,
-          fontSize:      '15.5px',
-          color:         '#12213F',
-          letterSpacing: '-0.1px',
-          whiteSpace:    'nowrap',
-          overflow:      'hidden',
-          textOverflow:  'ellipsis',
-          minWidth:       0,       /* allows flex truncation */
-        }}>
-          {q.client_name || 'Unnamed Client'}
+        <div style={{ minWidth: 0 }}>
+          <div style={{
+            fontFamily:    'Plus Jakarta Sans, sans-serif',
+            fontWeight:     700,
+            fontSize:      '15.5px',
+            color:         '#12213F',
+            letterSpacing: '-0.1px',
+            whiteSpace:    'nowrap',
+            overflow:      'hidden',
+            textOverflow:  'ellipsis',
+            minWidth:       0,       /* allows flex truncation */
+          }}>
+            {q.client_name || 'Unnamed Client'}
+          </div>
+          {q.contact_person && (
+            <div style={{ fontSize: '10.5px', color: '#8A6417', fontWeight: 600, marginTop: '1px' }}>
+              Attn: {q.contact_person}
+            </div>
+          )}
         </div>
         <div style={{ fontSize: '11px', whiteSpace: 'nowrap', flexShrink: 0 }}>
           <span style={{ color: '#767F9C', fontWeight: 400 }}>Created </span>

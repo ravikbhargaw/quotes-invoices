@@ -257,8 +257,21 @@ export default function DocumentPreview({ quote, settings, clients = [] }) {
 
   // Lookup linked client contact info if quote doesn't store it yet
   const linkedClient = Array.isArray(clients)
-    ? clients.find(c => (quote.client_id && c.id === quote.client_id) || (quote.client_name && c.name?.toLowerCase() === quote.client_name?.toLowerCase()))
+    ? clients.find(c =>
+        (quote.client_id && c.id === quote.client_id) ||
+        (quote.client_name && (
+          c.company?.toLowerCase() === quote.client_name?.toLowerCase() ||
+          c.name?.toLowerCase() === quote.client_name?.toLowerCase()
+        ))
+      )
     : null;
+  const contactPerson = quote.contact_person || (
+    linkedClient?.company &&
+    linkedClient?.name &&
+    linkedClient.company.toLowerCase() === (quote.client_name || '').toLowerCase()
+      ? linkedClient.name
+      : ''
+  );
   const clientPhone = quote.client_phone || linkedClient?.phone || '';
   const clientEmail = quote.client_email || linkedClient?.email || '';
   const clientAddress = quote.client_address || linkedClient?.address || '';
@@ -547,8 +560,21 @@ export default function DocumentPreview({ quote, settings, clients = [] }) {
                 fontFamily: 'Plus Jakarta Sans, sans-serif',
                 fontSize: '14.5px',
                 fontWeight: '600',
-                color: '#FFFFFF'
+                color: '#FFFFFF',
+                display: 'block'
               }}>{quote.client_name || '—'}</span>
+              {contactPerson && (
+                <span style={{
+                  display: 'block',
+                  fontFamily: 'Inter, sans-serif',
+                  fontSize: '11px',
+                  fontWeight: '500',
+                  color: '#E9D6A6',
+                  marginTop: '2px'
+                }}>
+                  Attn: {contactPerson}
+                </span>
+              )}
             </div>
 
             {/* Fact: Date Issued */}

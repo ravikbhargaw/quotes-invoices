@@ -103,7 +103,8 @@ const sanitizeQuoteForDb = (quote, clientIdOverride = undefined) => {
     show_discount_pct: Boolean(quote.show_discount_pct),
     client_phone: quote.client_phone || null,
     client_email: quote.client_email || null,
-    client_address: quote.client_address || null
+    client_address: quote.client_address || null,
+    contact_person: quote.contact_person || null
   };
 };
 
@@ -116,10 +117,69 @@ const stripOptionalQuoteColumns = (payload) => {
     client_phone,
     client_email,
     client_address,
+    contact_person,
     ...core
   } = payload;
   return core;
 };
+
+// Normalize Indian/international phone numbers to last 10 digits for reliable duplicate matching
+export const normalizePhoneDigits = (phone) => {
+  const digits = String(phone || '').replace(/\D/g, '');
+  return digits.length >= 10 ? digits.slice(-10) : digits;
+};
+
+// Ensure quote's client exists in Clients Registry (matches strictly by phone OR email first to avoid same-name collisions)
+export async function ensureClientInRegistry(quote, existingClients = []) {
+  const billedTo = (quote.client_name || '').trim();
+  const attn = (quote.contact_person || '').trim();
+  const phone = (quote.client_phone || '').trim();
+  const email = (quote.client_email || '').trim().toLowerCase();
+  const gstin = (quote.gstin || '').trim().toUpperCase();
+  const address = (quote.client_address || '').trim();
+
+  if (!billedTo || (!phone && !email)) return null;
+
+  const phoneNorm = normalizePhoneDigits(phone);
+  const allClients = Array.isArray(existingClients) ? existingClients : [];
+
+  // Match strictly by normalized phone OR email (never confuse two different Rahuls!)
+  const matched = allClients.find((c) => {
+    const cPhone = normalizePhoneDigits(c.phone);
+    const cEmail = (c.email || '').trim().toLowerCase();
+    const phoneHit = phoneNorm && cPhone && cPhone.length >= 7 && cPhone === phoneNorm;
+    const emailHit = email && cEmail && cEmail === email;
+    return phoneHit || emailHit;
+  });
+
+  if (matched) {
+    // Fill in any blank fields without overwriting existing client info
+    const patch = {};
+    if (!matched.phone && phone) patch.phone = phone;
+    if (!matched.email && email) patch.email = email;
+    if (!matched.gstin && gstin) patch.gstin = gstin;
+    if (!matched.address && address) patch.address = address;
+    if (!matched.company && attn) {
+      patch.company = billedTo;
+      if (!matched.name || matched.name.toLowerCase() === billedTo.toLowerCase()) {
+        patch.name = attn;
+      }
+    }
+    if (Object.keys(patch).length > 0) {
+      const updated = await saveClient({ ...matched, ...patch });
+      return updated || matched;
+    }
+    return matched;
+  }
+
+  // Create new client record in ai_clients
+  const newClientPayload = attn
+    ? { name: attn, company: billedTo, gstin, email, phone, address }
+    : { name: billedTo, company: '', gstin, email, phone, address };
+
+  const created = await saveClient(newClientPayload);
+  return created;
+}
 
 // Default settings object
 const DEFAULT_SETTINGS = {
@@ -730,7 +790,8 @@ export async function saveQuote(quote) {
             show_discount_pct: cleanQuote.show_discount_pct,
             client_phone: cleanQuote.client_phone,
             client_email: cleanQuote.client_email,
-            client_address: cleanQuote.client_address
+            client_address: cleanQuote.client_address,
+            contact_person: cleanQuote.contact_person
           };
         }
         throw error;
