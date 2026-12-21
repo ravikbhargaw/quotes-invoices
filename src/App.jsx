@@ -12,7 +12,8 @@ import {
   getSettings, saveSettings, getSupabase,
   getCachedSettingsSync, syncLocalDataToCloud,
   restoreAllLocalDataBackup, forceLogout,
-  getTeamRoles, getNextSeqQuoteNumber, SUPER_ADMIN_EMAIL
+  getTeamRoles, getNextSeqQuoteNumber, SUPER_ADMIN_EMAIL,
+  checkAIProxyStatus, callAIProxy
 } from './utils/db';
 import DocumentPreview from './components/DocumentPreview';
 import Clients from './components/Clients';
@@ -218,6 +219,9 @@ export default function App() {
 
   // State for AI Prompt Pane
   const [aiPrompt, setAiPrompt] = useState('');
+  const [aiMode, setAiMode] = useState('auto'); // 'auto' | 'complex' | 'fast'
+  const [showAdvancedModel, setShowAdvancedModel] = useState(false);
+  const [aiProxyStatus, setAiProxyStatus] = useState({ deployed: false, available: false });
   const [uploadedAIFile, setUploadedAIFile] = useState(null); // { name, size, kind: 'text'|'pdf'|'image', mimeType, base64, dataUrl, text }
   const [parsingAIFile, setParsingAIFile] = useState(false);
   const [loadingAI, setLoadingAI] = useState(false);
@@ -294,6 +298,11 @@ export default function App() {
     try {
       const roles = await getTeamRoles();
       setTeamRoles(roles);
+    } catch {}
+
+    try {
+      const proxy = await checkAIProxyStatus();
+      setAiProxyStatus(proxy);
     } catch {}
   };
 
@@ -933,48 +942,57 @@ Quote:
     return dateStr;
   };
 
-  // Helper to resolve active model & key with smart fallback across all providers
-  const resolveAIModelAndKey = (currentSettings = settings) => {
-    const selectedModel = currentSettings.selectedModel || 'gemini-2.5-flash';
-    
-    const getProvider = (model) => {
-      if (model.startsWith('gemini')) return 'gemini';
-      if (model.startsWith('gpt') || model.startsWith('o1') || model.startsWith('o3')) return 'openai';
-      if (model.startsWith('claude')) return 'anthropic';
-      if (model.startsWith('grok')) return 'xai';
-      return 'gemini';
+  // Helper to resolve active model & key using simple Smart Modes ('auto' | 'complex' | 'fast') or explicit model
+  const resolveAIModelAndKey = (currentSettings = settings, overrideMode = aiMode) => {
+    const keys = {
+      gemini: currentSettings.geminiApiKey?.trim() || '',
+      openai: currentSettings.openaiApiKey?.trim() || '',
+      anthropic: currentSettings.anthropicApiKey?.trim() || '',
+      xai: currentSettings.xaiApiKey?.trim() || ''
     };
+    const explicit = showAdvancedModel ? (currentSettings.selectedModel || '').trim() : '';
 
-    const getKeyForProvider = (provider) => {
-      if (provider === 'gemini') return currentSettings.geminiApiKey?.trim();
-      if (provider === 'openai') return currentSettings.openaiApiKey?.trim();
-      if (provider === 'anthropic') return currentSettings.anthropicApiKey?.trim();
-      if (provider === 'xai') return currentSettings.xaiApiKey?.trim();
+    const pickByMode = (mode) => {
+      if (mode === 'complex') {
+        if (keys.gemini) return { model: 'gemini-2.5-pro', provider: 'gemini', key: keys.gemini };
+        if (keys.anthropic) return { model: 'claude-3-7-sonnet-20250219', provider: 'anthropic', key: keys.anthropic };
+        if (keys.openai) return { model: 'gpt-4o', provider: 'openai', key: keys.openai };
+        if (keys.xai) return { model: 'grok-3', provider: 'xai', key: keys.xai };
+      } else if (mode === 'fast') {
+        if (keys.openai) return { model: 'gpt-4o-mini', provider: 'openai', key: keys.openai };
+        if (keys.gemini) return { model: 'gemini-2.5-flash', provider: 'gemini', key: keys.gemini };
+        if (keys.anthropic) return { model: 'claude-3-5-haiku-20241022', provider: 'anthropic', key: keys.anthropic };
+        if (keys.xai) return { model: 'grok-3-mini', provider: 'xai', key: keys.xai };
+      } else {
+        // 'auto' — recommended balance of speed, accuracy, cost & native PDF reading
+        if (keys.gemini) return { model: 'gemini-2.5-flash', provider: 'gemini', key: keys.gemini };
+        if (keys.openai) return { model: 'gpt-4o-mini', provider: 'openai', key: keys.openai };
+        if (keys.anthropic) return { model: 'claude-3-7-sonnet-20250219', provider: 'anthropic', key: keys.anthropic };
+        if (keys.xai) return { model: 'grok-3-mini', provider: 'xai', key: keys.xai };
+      }
       return null;
     };
 
-    const targetProvider = getProvider(selectedModel);
-    const targetKey = getKeyForProvider(targetProvider);
-
-    if (targetKey) {
-      return { model: selectedModel, provider: targetProvider, key: targetKey, autoSwitched: false };
+    if (explicit) {
+      const getProvider = (m) => {
+        if (m.startsWith('gemini')) return 'gemini';
+        if (m.startsWith('gpt') || m.startsWith('o1') || m.startsWith('o3')) return 'openai';
+        if (m.startsWith('claude')) return 'anthropic';
+        if (m.startsWith('grok')) return 'xai';
+        return 'gemini';
+      };
+      const targetProvider = getProvider(explicit);
+      if (keys[targetProvider]) {
+        return { model: explicit, provider: targetProvider, key: keys[targetProvider], autoSwitched: false, mode: overrideMode };
+      }
     }
 
-    // Smart Fallback: check if ANY provider key is configured
-    if (currentSettings.geminiApiKey?.trim()) {
-      return { model: 'gemini-2.5-flash', provider: 'gemini', key: currentSettings.geminiApiKey.trim(), autoSwitched: true, originalModel: selectedModel };
-    }
-    if (currentSettings.openaiApiKey?.trim()) {
-      return { model: 'gpt-4o', provider: 'openai', key: currentSettings.openaiApiKey.trim(), autoSwitched: true, originalModel: selectedModel };
-    }
-    if (currentSettings.anthropicApiKey?.trim()) {
-      return { model: 'claude-3-7-sonnet-20250219', provider: 'anthropic', key: currentSettings.anthropicApiKey.trim(), autoSwitched: true, originalModel: selectedModel };
-    }
-    if (currentSettings.xaiApiKey?.trim()) {
-      return { model: 'grok-3', provider: 'xai', key: currentSettings.xaiApiKey.trim(), autoSwitched: true, originalModel: selectedModel };
+    const picked = pickByMode(overrideMode);
+    if (picked) {
+      return { ...picked, autoSwitched: Boolean(explicit), originalModel: explicit, mode: overrideMode };
     }
 
-    return { model: selectedModel, provider: targetProvider, key: null, autoSwitched: false };
+    return { model: explicit || overrideMode, provider: 'gemini', key: null, autoSwitched: false, mode: overrideMode };
   };
 
   // Parse uploaded Excel / CSV / Text / PDF / Image file in the browser for AI quote generation
@@ -1060,25 +1078,39 @@ Quote:
     return textPart.text;
   };
 
-  // Shared parser calling the active AI provider with optional uploaded Excel/CSV/PDF/Image file
+  // Shared parser calling secure Edge Function ai-proxy FIRST (keeps keys server-side for team use!)
+  // Falls back cleanly to local Super Admin API key if ai-proxy isn't deployed yet.
   const requestParsedQuoteFromAI = async (promptText, fileObj, resolved) => {
-    const { model: selectedModel, provider, key } = resolved;
     const systemPrompt = GEMINI_SYSTEM_PROMPT;
     const trimmedPrompt = (promptText || '').trim();
     const userInstruction = trimmedPrompt
       ? `Parse this request into the quote JSON schema:\n${trimmedPrompt}`
       : 'Extract all client details, line items, quantities, units, rates, discounts, specs, sizes, payment schedule, notes, and terms from the attached file into the quote JSON schema.';
 
-    if (fileObj?.kind === 'pdf' && provider !== 'gemini' && provider !== 'anthropic') {
-      throw new Error(`PDF uploads are supported directly with Gemini or Anthropic Claude. Please select a Gemini/Claude model (and add its key in Settings → AI Keys), or paste the PDF text.`);
-    }
-    if (fileObj?.kind === 'image' && provider === 'xai') {
-      throw new Error('Image uploads are supported with Gemini, OpenAI, or Claude. Please switch models or paste the text.');
-    }
-
     const fullTextPrompt = fileObj?.kind === 'text'
       ? `${userInstruction}\n\nAttached File Content (${fileObj.name}):\n${fileObj.text}`
       : userInstruction;
+
+    // 1. Try secure team-safe Supabase Edge Function first
+    const proxyRes = await callAIProxy({
+      mode: aiMode,
+      explicitModel: showAdvancedModel ? settings.selectedModel : undefined,
+      systemPrompt,
+      prompt: fullTextPrompt,
+      expectJson: true,
+      file: fileObj && (fileObj.kind === 'pdf' || fileObj.kind === 'image')
+        ? { kind: fileObj.kind, mimeType: fileObj.mimeType, base64: fileObj.base64, dataUrl: fileObj.dataUrl }
+        : undefined
+    });
+    if (proxyRes?.ok && proxyRes.text) {
+      return cleanAndParseJSON(proxyRes.text);
+    }
+
+    // 2. Fallback to direct browser call (Super Admin / local key only) when Edge Function isn't deployed yet
+    const { model: selectedModel, provider, key } = resolved;
+    if (!key) {
+      throw new Error('No AI API Key configured yet. Ask Super Admin to save a key in Settings → AI Keys.');
+    }
 
     if (provider === 'gemini') {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${selectedModel}:generateContent?key=${key}`;
@@ -1212,8 +1244,19 @@ Quote:
     throw new Error(`Unsupported AI provider: ${provider}`);
   };
 
-  // Shared Helper for calling AI for plain text generation
+  // Shared Helper for calling AI for plain text generation (tries secure ai-proxy first!)
   const generateTextWithAI = async (prompt, systemPrompt = "You are a professional assistant.") => {
+    const proxyRes = await callAIProxy({
+      mode: aiMode,
+      explicitModel: showAdvancedModel ? settings.selectedModel : undefined,
+      systemPrompt,
+      prompt,
+      expectJson: false
+    });
+    if (proxyRes?.ok && proxyRes.text) {
+      return proxyRes.text.trim();
+    }
+
     const { model: selectedModel, provider, key } = resolveAIModelAndKey(settings);
     if (!key) throw new Error("No AI API Key found. Please add your key in Settings → AI Keys.");
     
@@ -1360,14 +1403,14 @@ Quote:
     }
 
     const resolved = resolveAIModelAndKey(settings);
-    if (!resolved.key) {
-      const openSettings = window.confirm(
-        'No AI API Key is configured yet.\n\nPress OK to open Settings → AI Keys and add your key (Gemini / OpenAI / Claude / Grok), or Cancel to preview with demo simulator data.'
-      );
-      if (openSettings) {
+    if (!resolved.key && !(aiProxyStatus.deployed && aiProxyStatus.available)) {
+      const openSettingsPrompt = isAdmin
+        ? window.confirm('No AI API Key is configured yet.\n\nPress OK to open Settings → AI Keys and add your key, or Cancel to preview with demo simulator data.')
+        : (alert('AI is not set up yet. Please ask the Super Admin to add an API key in Settings → AI Keys.'), false);
+      if (openSettingsPrompt) {
         setSettingsModalTab('gemini');
         setShowSettingsModal(true);
-      } else {
+      } else if (isAdmin) {
         simulateAI(aiPrompt);
       }
       return;
@@ -1721,8 +1764,8 @@ Quote:
     let parsed = null;
 
     try {
-      if (!resolved.key) {
-        throw new Error("No API Key found for Gemini, OpenAI, Anthropic, or xAI. Please add your key in Settings → AI Keys.");
+      if (!resolved.key && !(aiProxyStatus.deployed && aiProxyStatus.available)) {
+        throw new Error("No API Key found yet. Please add a key in Settings → AI Keys (or ask the Super Admin).");
       }
       parsed = await requestParsedQuoteFromAI(aiPrompt, uploadedAIFile, resolved);
 
@@ -2390,6 +2433,21 @@ Quote:
                 <div className="flex items-center justify-between gap-1.5 border-b border-zinc-150 pb-2 mb-1">
                   <span className="text-[10px] font-extrabold text-[var(--ui-accent, #B8933E)] uppercase tracking-wider">AI Quote Parameters</span>
                   {(() => {
+                    if (aiProxyStatus.deployed && aiProxyStatus.available) {
+                      return (
+                        <span style={{
+                          fontSize: '9px',
+                          fontWeight: '700',
+                          color: '#047857',
+                          background: '#ECFDF5',
+                          border: '1px solid #A7F3D0',
+                          padding: '2px 7px',
+                          borderRadius: '10px'
+                        }}>
+                          Cloud AI Ready
+                        </span>
+                      );
+                    }
                     const resolved = resolveAIModelAndKey(settings);
                     if (resolved.key) {
                       return (
@@ -2427,45 +2485,79 @@ Quote:
                   })()}
                 </div>
 
-                {/* Active Model / Provider Selection */}
+                {/* Simple Smart Mode Selector (replaces confusing 16-model dropdown!) */}
                 <div className="form-group mb-0">
-                  <label className="input-label">AI Engine Model</label>
-                  <select
-                    value={settings.selectedModel || 'gemini-2.5-flash'}
-                    onChange={(e) => {
-                      const updated = { ...settings, selectedModel: e.target.value };
-                      saveSettings(updated);
-                      setSettings(updated);
-                    }}
-                    className="input-field cursor-pointer"
-                    style={{ padding: '6px 10px', fontSize: '12px' }}
-                  >
-                    <optgroup label="Google Gemini">
-                      <option value="gemini-2.5-flash">Gemini 2.5 Flash (Recommended)</option>
-                      <option value="gemini-2.5-pro">Gemini 2.5 Pro</option>
-                      <option value="gemini-2.0-flash">Gemini 2.0 Flash</option>
-                      <option value="gemini-1.5-flash">Gemini 1.5 Flash</option>
-                      <option value="gemini-1.5-pro">Gemini 1.5 Pro</option>
-                    </optgroup>
-                    <optgroup label="OpenAI">
-                      <option value="gpt-4o">GPT-4o (OpenAI Flagship)</option>
-                      <option value="gpt-4o-mini">GPT-4o Mini (OpenAI Fast)</option>
-                      <option value="o3-mini">o3-mini (OpenAI Reasoning)</option>
-                      <option value="o1">o1 (OpenAI High Reasoning)</option>
-                    </optgroup>
-                    <optgroup label="Anthropic Claude">
-                      <option value="claude-3-7-sonnet-20250219">Claude 3.7 Sonnet (Hybrid Reasoning)</option>
-                      <option value="claude-3-5-sonnet-20241022">Claude 3.5 Sonnet</option>
-                      <option value="claude-3-5-haiku-20241022">Claude 3.5 Haiku</option>
-                      <option value="claude-3-opus-20240229">Claude 3 Opus</option>
-                    </optgroup>
-                    <optgroup label="xAI Grok">
-                      <option value="grok-3">Grok 3 (xAI Flagship)</option>
-                      <option value="grok-3-mini">Grok 3 Mini</option>
-                      <option value="grok-2-1212">Grok 2</option>
-                      <option value="grok-beta">Grok Beta</option>
-                    </optgroup>
-                  </select>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
+                    <label className="input-label" style={{ marginBottom: 0 }}>AI Quality Mode</label>
+                    <button
+                      type="button"
+                      onClick={() => setShowAdvancedModel(v => !v)}
+                      style={{ background: 'none', border: 'none', fontSize: '9.5px', fontWeight: 600, color: '#6B7280', cursor: 'pointer', padding: 0 }}
+                    >
+                      {showAdvancedModel ? 'Hide Advanced' : 'Advanced'}
+                    </button>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px' }}>
+                    {[
+                      { id: 'auto', label: '⚡ Auto', hint: 'Best default' },
+                      { id: 'complex', label: '🧠 Smart', hint: 'Big BOQ/PDF' },
+                      { id: 'fast', label: '💰 Fast', hint: 'Lowest cost' }
+                    ].map((m) => {
+                      const active = aiMode === m.id && !showAdvancedModel;
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => {
+                            setAiMode(m.id);
+                            setShowAdvancedModel(false);
+                          }}
+                          style={{
+                            padding: '7px 4px',
+                            borderRadius: '8px',
+                            border: active ? '1.5px solid #B8933E' : '1px solid var(--border)',
+                            background: active ? '#FBF6EE' : '#FFFFFF',
+                            color: active ? '#12213F' : '#4B5563',
+                            cursor: 'pointer',
+                            textAlign: 'center'
+                          }}
+                        >
+                          <div style={{ fontSize: '10.5px', fontWeight: active ? 700 : 600 }}>{m.label}</div>
+                          <div style={{ fontSize: '8.5px', color: '#6B7280', marginTop: '1px' }}>{m.hint}</div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {showAdvancedModel && (
+                    <select
+                      value={settings.selectedModel || 'gemini-2.5-flash'}
+                      onChange={(e) => {
+                        const updated = { ...settings, selectedModel: e.target.value };
+                        saveSettings(updated);
+                        setSettings(updated);
+                      }}
+                      className="input-field cursor-pointer"
+                      style={{ padding: '6px 10px', fontSize: '11.5px', marginTop: '8px' }}
+                    >
+                      <optgroup label="Google Gemini">
+                        <option value="gemini-2.5-flash">Gemini 2.5 Flash (Recommended)</option>
+                        <option value="gemini-2.5-pro">Gemini 2.5 Pro (Complex)</option>
+                      </optgroup>
+                      <optgroup label="OpenAI">
+                        <option value="gpt-4o-mini">GPT-4o Mini (Fast)</option>
+                        <option value="gpt-4o">GPT-4o (Complex)</option>
+                        <option value="o3-mini">o3-mini (Reasoning)</option>
+                      </optgroup>
+                      <optgroup label="Anthropic Claude">
+                        <option value="claude-3-7-sonnet-20250219">Claude 3.7 Sonnet</option>
+                        <option value="claude-3-5-haiku-20241022">Claude 3.5 Haiku (Fast)</option>
+                      </optgroup>
+                      <optgroup label="xAI Grok">
+                        <option value="grok-3-mini">Grok 3 Mini (Fast)</option>
+                        <option value="grok-3">Grok 3 (Complex)</option>
+                      </optgroup>
+                    </select>
+                  )}
                 </div>
 
                 {/* File Upload (Excel / CSV / PDF / Image / Text) */}
@@ -2627,40 +2719,40 @@ Quote:
                     </button>
                   </div>
                   
-                  {/* Model Selector */}
+                  {/* Smart Mode Selector */}
                   <div className="form-group mb-0">
-                    <label className="input-label">AI Engine Model</label>
-                    <select
-                      value={settings.selectedModel || 'gemini-2.5-flash'}
-                      onChange={(e) => {
-                        const updated = { ...settings, selectedModel: e.target.value };
-                        saveSettings(updated);
-                        setSettings(updated);
-                      }}
-                      className="input-field cursor-pointer"
-                      style={{ padding: '6px 10px', fontSize: '12px' }}
-                    >
-                      <optgroup label="Google Gemini">
-                        <option value="gemini-2.5-flash">Gemini 2.5 Flash</option>
-                        <option value="gemini-2.5-pro">Gemini 2.5 Pro</option>
-                        <option value="gemini-1.5-flash">Gemini 1.5 Flash</option>
-                        <option value="gemini-1.5-pro">Gemini 1.5 Pro</option>
-                      </optgroup>
-                      <optgroup label="OpenAI">
-                        <option value="gpt-4o">GPT-4o (OpenAI)</option>
-                        <option value="gpt-4o-mini">GPT-4o Mini (OpenAI)</option>
-                      </optgroup>
-                      <optgroup label="Anthropic Claude">
-                        <option value="claude-3-5-sonnet-latest">Claude 3.5 Sonnet</option>
-                        <option value="claude-haiku-4-5">Claude 4.5 Haiku</option>
-                      </optgroup>
-                      <optgroup label="xAI Grok">
-                        <option value="grok-2-1212">Grok 2</option>
-                        <option value="grok-beta">Grok Beta</option>
-                        <option value="grok-4.1-fast">Grok 4.1 Fast</option>
-                        <option value="grok-4.3">Grok 4.3</option>
-                      </optgroup>
-                    </select>
+                    <label className="input-label">AI Quality Mode</label>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px' }}>
+                      {[
+                        { id: 'auto', label: '⚡ Auto', hint: 'Best default' },
+                        { id: 'complex', label: '🧠 Smart', hint: 'Big BOQ/PDF' },
+                        { id: 'fast', label: '💰 Fast', hint: 'Lowest cost' }
+                      ].map((m) => {
+                        const active = aiMode === m.id;
+                        return (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() => {
+                              setAiMode(m.id);
+                              setShowAdvancedModel(false);
+                            }}
+                            style={{
+                              padding: '7px 4px',
+                              borderRadius: '8px',
+                              border: active ? '1.5px solid #B8933E' : '1px solid var(--border)',
+                              background: active ? '#FBF6EE' : '#FFFFFF',
+                              color: active ? '#12213F' : '#4B5563',
+                              cursor: 'pointer',
+                              textAlign: 'center'
+                            }}
+                          >
+                            <div style={{ fontSize: '10.5px', fontWeight: active ? 700 : 600 }}>{m.label}</div>
+                            <div style={{ fontSize: '8.5px', color: '#6B7280', marginTop: '1px' }}>{m.hint}</div>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
  
                   {/* File Upload (Optional) */}

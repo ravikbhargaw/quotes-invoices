@@ -1044,6 +1044,7 @@ export async function saveTeamRole(roleObj) {
     is_active: isSuper ? true : (roleObj.is_active !== false),
     can_delete: isSuper ? true : Boolean(roleObj.can_delete),
     can_edit_settings: isSuper ? true : Boolean(roleObj.can_edit_settings),
+    daily_ai_limit: isSuper ? 0 : Math.max(0, parseInt(roleObj.daily_ai_limit, 10) || 0),
     updated_at: new Date().toISOString()
   };
 
@@ -1083,6 +1084,62 @@ export async function deleteTeamRole(email) {
     }
   }
   return true;
+}
+
+// --- TEAM-SAFE AI PROXY (Supabase Edge Function: ai-proxy) ---
+export async function checkAIProxyStatus() {
+  const supabase = getSupabase();
+  if (!supabase || localStorage.getItem('meaven_offline_mode') === 'true') {
+    return { deployed: false, available: false };
+  }
+  try {
+    const { data: { session } } = await supabase.auth.getSession();
+    if (!session) return { deployed: false, available: false };
+    const { data, error } = await supabase.functions.invoke('ai-proxy', {
+      body: { action: 'status' }
+    });
+    if (error || !data?.ok) {
+      return { deployed: false, available: false };
+    }
+    return { deployed: true, ...data };
+  } catch {
+    return { deployed: false, available: false };
+  }
+}
+
+export async function callAIProxy(payload) {
+  const supabase = getSupabase();
+  if (!supabase || localStorage.getItem('meaven_offline_mode') === 'true') {
+    return { notDeployed: true };
+  }
+  const { data: { session } } = await supabase.auth.getSession();
+  if (!session) {
+    return { notDeployed: true };
+  }
+  try {
+    const { data, error } = await supabase.functions.invoke('ai-proxy', { body: payload });
+    if (error) {
+      const msg = error.message || '';
+      const status = error.context?.status;
+      if (status === 404 || msg.toLowerCase().includes('not found') || msg.toLowerCase().includes('failed to send a request')) {
+        return { notDeployed: true };
+      }
+      // Try reading JSON error body returned by the Edge Function
+      if (error.context && typeof error.context.json === 'function') {
+        const errBody = await error.context.json().catch(() => null);
+        if (errBody?.error) throw new Error(errBody.error);
+      }
+      throw new Error(msg || 'Cloud AI proxy error.');
+    }
+    if (data?.error) throw new Error(data.error);
+    return { ok: true, ...data };
+  } catch (err) {
+    const m = err?.message || '';
+    if (m.toLowerCase().includes('failed to send a request')) {
+      return { notDeployed: true };
+    }
+    throw err;
+  }
 }
 
 // Emergency Restore All Data Backup from localStorage

@@ -105,9 +105,16 @@ CREATE TABLE IF NOT EXISTS public.ai_team_roles (
     is_active BOOLEAN NOT NULL DEFAULT true,
     can_delete BOOLEAN NOT NULL DEFAULT false,
     can_edit_settings BOOLEAN NOT NULL DEFAULT false,
+    daily_ai_limit INTEGER NOT NULL DEFAULT 0, -- 0 = unlimited
+    ai_calls_today INTEGER NOT NULL DEFAULT 0,
+    ai_calls_date TEXT,
     created_at TIMESTAMPTZ DEFAULT now(),
     updated_at TIMESTAMPTZ DEFAULT now()
 );
+
+ALTER TABLE public.ai_team_roles ADD COLUMN IF NOT EXISTS daily_ai_limit INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE public.ai_team_roles ADD COLUMN IF NOT EXISTS ai_calls_today INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE public.ai_team_roles ADD COLUMN IF NOT EXISTS ai_calls_date TEXT;
 
 INSERT INTO public.ai_team_roles (email, role, is_active, can_delete, can_edit_settings)
 VALUES ('ravi.bhargaw@meaven.in', 'super_admin', true, true, true)

@@ -1073,6 +1073,16 @@ export default function Settings({
                               <option value="staff">Staff</option>
                               <option value="admin">Admin</option>
                             </select>
+                            <label style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '10.5px', color: '#4B5563' }} title="0 = unlimited AI calls per day">
+                              <span>AI/day</span>
+                              <input
+                                type="number"
+                                min={0}
+                                value={tu.daily_ai_limit ?? 0}
+                                onChange={(e) => handleUpdateRoleField(tu, { daily_ai_limit: Math.max(0, parseInt(e.target.value, 10) || 0) })}
+                                style={{ width: '50px', fontSize: '11px', padding: '3px 5px', borderRadius: '5px', border: '1px solid #D1D5DB', textAlign: 'center', fontFamily: 'JetBrains Mono, monospace' }}
+                              />
+                            </label>
                             <button
                               type="button"
                               onClick={() => handleDeleteUser(tu.email)}
