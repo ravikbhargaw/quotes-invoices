@@ -1059,6 +1059,7 @@ body {
     padding: 0 !important;
     box-shadow: none !important;
     border: none !important;
+    border-radius: 0 !important;
     overflow: visible !important;
     height: auto !important;
     display: block !important;
@@ -1129,13 +1130,21 @@ body {
 
   .doc-footer {
     background: #0D1B33 !important;
-    page-break-inside: avoid;
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+    margin-top: 24px !important;
   }
 
 
-  /* A4 page sizing */
+  /* A4 page sizing with subtle bottom-right page numbers */
   @page {
     size: A4 portrait;
-    margin: 10mm 12mm;
+    margin: 10mm 12mm 14mm 12mm;
+    @bottom-right {
+      content: "Page " counter(page) " of " counter(pages);
+      font-family: 'Inter', sans-serif;
+      font-size: 8px;
+      color: #6B7280;
+    }
   }
 }

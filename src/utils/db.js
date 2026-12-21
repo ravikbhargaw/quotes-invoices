@@ -5,11 +5,53 @@ const SETTINGS_VERSION = 6;
 export const DEFAULT_SUPABASE_URL = 'https://jdgvnznerrbhukmypxvq.supabase.co';
 export const DEFAULT_SUPABASE_ANON_KEY = 'sb_publishable_pQRwQ3uY21s8fcPvXs40wg_FmwZ3dbk';
 
+export const SUPER_ADMIN_EMAIL = 'ravi.bhargaw@meaven.in';
+
 export const TABLES = {
   quotes: 'ai_quotes',
   clients: 'ai_clients',
-  settings: 'ai_settings'
+  settings: 'ai_settings',
+  roles: 'ai_team_roles'
 };
+
+export const getNextSeqQuoteNumber = (quotesList) => {
+  const prefix = 'MEA';
+  const yearStr = String(new Date().getFullYear());
+  const regex = new RegExp(`^${prefix}-${yearStr}-(\\d{4})$`);
+  let maxSeq = 0;
+
+  if (Array.isArray(quotesList)) {
+    for (const q of quotesList) {
+      const qNum = q?.quote_number || q?.estimate_no || '';
+      const match = String(qNum).match(regex);
+      if (match) {
+        const seq = parseInt(match[1], 10);
+        if (seq > maxSeq) maxSeq = seq;
+      }
+    }
+  }
+  return `${prefix}-${yearStr}-${String(maxSeq + 1).padStart(4, '0')}`;
+};
+
+// Always check Supabase for the latest quote number to prevent cross-device duplicates
+export async function getNextQuoteNumberFromCloud(fallbackQuotes = []) {
+  const supabase = getSupabase();
+  const isOffline = localStorage.getItem('meaven_offline_mode') === 'true';
+  if (supabase && !isOffline) {
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (session) {
+        const { data, error } = await supabase.from(TABLES.quotes).select('quote_number');
+        if (!error && Array.isArray(data)) {
+          return getNextSeqQuoteNumber([...data, ...(fallbackQuotes || [])]);
+        }
+      }
+    } catch (e) {
+      console.warn('Could not fetch latest quote number from cloud, using local list', e);
+    }
+  }
+  return getNextSeqQuoteNumber(fallbackQuotes);
+}
 
 const isUUID = (str) => {
   if (!str) return false;
@@ -55,8 +97,28 @@ const sanitizeQuoteForDb = (quote, clientIdOverride = undefined) => {
     subtotal: parseFloat(quote.subtotal) || 0,
     tax: parseFloat(quote.tax) || 0,
     total: parseFloat(quote.total) || 0,
-    desc: quote.desc || null
+    desc: quote.desc || null,
+    gst_rate: quote.gst_rate !== undefined && quote.gst_rate !== null ? parseFloat(quote.gst_rate) : 18,
+    gst_type: quote.gst_type || 'igst',
+    show_discount_pct: Boolean(quote.show_discount_pct),
+    client_phone: quote.client_phone || null,
+    client_email: quote.client_email || null,
+    client_address: quote.client_address || null
   };
+};
+
+// Remove optional extended columns if Supabase table hasn't been migrated yet
+const stripOptionalQuoteColumns = (payload) => {
+  const {
+    gst_rate,
+    gst_type,
+    show_discount_pct,
+    client_phone,
+    client_email,
+    client_address,
+    ...core
+  } = payload;
+  return core;
 };
 
 // Default settings object
@@ -69,7 +131,6 @@ const DEFAULT_SETTINGS = {
   selectedModel: 'gemini-2.5-flash',
   supabaseUrl: DEFAULT_SUPABASE_URL,
   supabaseAnonKey: DEFAULT_SUPABASE_ANON_KEY,
-  serviceRoleKey: '',
   companyLogo: null, // Base64 image
   bankDetails: {
     name: 'MEAVEN DESIGNS PRIVATE LIMITED',
@@ -212,8 +273,7 @@ const mapDbSettingsToApp = (db) => {
     notes: db.notes || DEFAULT_SETTINGS.notes,
     terms: db.terms || DEFAULT_SETTINGS.terms,
     predefinedProducts: db.predefined_products || DEFAULT_SETTINGS.predefinedProducts,
-    logoHeight: db.logo_height || 45,
-    serviceRoleKey: (db.service_role_key && db.service_role_key.trim()) ? db.service_role_key : (settings.serviceRoleKey || '')
+    logoHeight: db.logo_height || 45
   };
 };
 
@@ -232,8 +292,7 @@ const mapAppSettingsToDb = (app) => {
     notes: app.notes || [],
     terms: app.terms || [],
     predefined_products: app.predefinedProducts || [],
-    logo_height: app.logoHeight || 45,
-    service_role_key: app.serviceRoleKey || ''
+    logo_height: app.logoHeight || 45
   };
 };
 
@@ -492,21 +551,25 @@ export async function saveClient(client) {
   return fallbackClient;
 }
 
-// Delete Client
+// Delete Client (removes from Supabase AND both local caches to prevent zombie clients)
 export async function deleteClient(id) {
   const supabase = getSupabase();
-  if (supabase) {
+  if (supabase && localStorage.getItem('meaven_offline_mode') !== 'true') {
     try {
       const { error } = await supabase.from(TABLES.clients).delete().eq('id', id);
       if (error) throw error;
-      return true;
     } catch (e) {
       console.error('Failed to delete client from Supabase', e);
     }
   }
-  const clients = getLocalClients();
-  const filtered = clients.filter(c => c.id !== id);
-  saveLocalClients(filtered);
+  try {
+    const clients = getLocalClients().filter(c => c.id !== id);
+    localStorage.setItem('meaven_clients', JSON.stringify(clients));
+    const backup = JSON.parse(localStorage.getItem('meaven_clients_backup') || '[]');
+    localStorage.setItem('meaven_clients_backup', JSON.stringify(backup.filter(c => c.id !== id)));
+  } catch (e) {
+    console.error('Failed to remove client from local storage', e);
+  }
   return true;
 }
 
@@ -619,55 +682,67 @@ export async function saveQuote(quote) {
         throw new Error('Not signed in to Supabase. Please log in to sync quotes to the cloud.');
       }
 
-      const cleanQuote = sanitizeQuoteForDb(quote);
-      let data, error;
-      if (quote.id && isUUID(quote.id)) {
-        const res = await supabase
+      let cleanQuote = sanitizeQuoteForDb(quote);
+      const isExisting = Boolean(quote.id && isUUID(quote.id));
+
+      // For brand-new quotes, avoid duplicate quote_number collisions across devices
+      if (!isExisting) {
+        const { data: dupCheck } = await supabase
           .from(TABLES.quotes)
-          .update(cleanQuote)
-          .eq('id', quote.id)
-          .select();
-        data = res.data;
-        error = res.error;
-      } else {
-        const res = await supabase
-          .from(TABLES.quotes)
-          .insert(cleanQuote)
-          .select();
-        data = res.data;
-        error = res.error;
+          .select('id')
+          .eq('quote_number', cleanQuote.quote_number)
+          .limit(1);
+        if (dupCheck && dupCheck.length > 0) {
+          cleanQuote.quote_number = await getNextQuoteNumberFromCloud([quote]);
+        }
+      }
+
+      const executeWrite = async (payload) => {
+        if (isExisting) {
+          return supabase.from(TABLES.quotes).update(payload).eq('id', quote.id).select();
+        }
+        return supabase.from(TABLES.quotes).insert(payload).select();
+      };
+
+      let { data, error } = await executeWrite(cleanQuote);
+
+      // Handle unique quote_number race condition automatically
+      if (error && error.code === '23505' && !isExisting) {
+        cleanQuote.quote_number = await getNextQuoteNumberFromCloud([cleanQuote]);
+        ({ data, error } = await executeWrite(cleanQuote));
       }
 
       if (error) {
-        // Fallback retry if quote_discount_pct or desc column is missing in a custom schema
+        // Fallback retry if newly added optional columns haven't been added to Supabase yet
         if (error.code === 'PGRST204' || error.message?.includes('column')) {
-          console.warn('Supabase save failed due to missing column schema mismatch, retrying with sanitized quote...', error);
-          const { quote_discount_pct, desc, ...sanitized } = cleanQuote;
-
-          if (quote.id && isUUID(quote.id)) {
-            const retryRes = await supabase
-              .from(TABLES.quotes)
-              .update(sanitized)
-              .eq('id', quote.id)
-              .select();
-            if (retryRes.error) throw retryRes.error;
-            if (!retryRes.data?.[0]) throw new Error('Update returned no rows (check login/RLS policy).');
-            return retryRes.data[0];
-          } else {
-            const retryRes = await supabase
-              .from(TABLES.quotes)
-              .insert(sanitized)
-              .select();
-            if (retryRes.error) throw retryRes.error;
-            if (!retryRes.data?.[0]) throw new Error('Insert returned no rows (check login/RLS policy).');
-            return retryRes.data[0];
+          console.warn('Supabase save schema mismatch, retrying without optional columns...', error);
+          let retryRes = await executeWrite(stripOptionalQuoteColumns(cleanQuote));
+          if (retryRes.error && (retryRes.error.code === 'PGRST204' || retryRes.error.message?.includes('column'))) {
+            const { quote_discount_pct, desc, ...minimal } = stripOptionalQuoteColumns(cleanQuote);
+            retryRes = await executeWrite(minimal);
           }
+          if (retryRes.error) throw retryRes.error;
+          if (!retryRes.data?.[0]) throw new Error('Cloud save returned no rows (check login/RLS policy).');
+          return {
+            ...retryRes.data[0],
+            gst_rate: cleanQuote.gst_rate,
+            gst_type: cleanQuote.gst_type,
+            show_discount_pct: cleanQuote.show_discount_pct,
+            client_phone: cleanQuote.client_phone,
+            client_email: cleanQuote.client_email,
+            client_address: cleanQuote.client_address
+          };
         }
         throw error;
       }
       if (!data?.[0]) {
         throw new Error('Cloud save returned no data. Check your login session and table permissions.');
       }
+      // Keep local cache clean & updated with cloud UUID
+      try {
+        const local = getLocalQuotes().filter(q => q.id !== data[0].id && q.quote_number !== data[0].quote_number);
+        saveLocalQuotes([{ ...data[0], _synced: true, _isLocalFallback: false }, ...local]);
+      } catch {}
       return data[0];
     } catch (e) {
       syncErrorMsg = e.message || String(e);
@@ -699,21 +774,26 @@ export async function saveQuote(quote) {
   return { ...fallbackQuote, _syncError: syncErrorMsg };
 }
 
-// Delete Quote
+// Delete Quote (removes from Supabase AND both local caches to prevent zombie quotes)
 export async function deleteQuote(id) {
   const supabase = getSupabase();
-  if (supabase) {
+  if (supabase && localStorage.getItem('meaven_offline_mode') !== 'true') {
     try {
       const { error } = await supabase.from(TABLES.quotes).delete().eq('id', id);
       if (error) throw error;
-      return true;
     } catch (e) {
       console.error('Failed to delete quote from Supabase', e);
+      return false;
     }
   }
-  const quotes = getLocalQuotes();
-  const filtered = quotes.filter(q => q.id !== id);
-  saveLocalQuotes(filtered);
+  try {
+    const quotes = getLocalQuotes().filter(q => q.id !== id);
+    localStorage.setItem('meaven_quotes', JSON.stringify(quotes));
+    const backup = JSON.parse(localStorage.getItem('meaven_quotes_backup') || '[]');
+    localStorage.setItem('meaven_quotes_backup', JSON.stringify(backup.filter(q => q.id !== id)));
+  } catch (e) {
+    console.error('Failed to remove quote from local storage', e);
+  }
   return true;
 }
 
@@ -811,9 +891,13 @@ export async function syncLocalDataToCloud() {
 
         let { data, error } = await supabase.from(TABLES.quotes).insert(cleanQuote).select();
         if (error && (error.code === 'PGRST204' || error.message?.includes('column'))) {
-          console.warn('Sync insert failed due to missing column schema mismatch, retrying with sanitized quote...');
-          const { quote_discount_pct, desc, ...sanitized } = cleanQuote;
-          const retryRes = await supabase.from(TABLES.quotes).insert(sanitized).select();
+          console.warn('Sync insert schema mismatch, retrying without optional columns...');
+          const stripped = stripOptionalQuoteColumns(cleanQuote);
+          let retryRes = await supabase.from(TABLES.quotes).insert(stripped).select();
+          if (retryRes.error && (retryRes.error.code === 'PGRST204' || retryRes.error.message?.includes('column'))) {
+            const { quote_discount_pct, desc, ...minimal } = stripped;
+            retryRes = await supabase.from(TABLES.quotes).insert(minimal).select();
+          }
           data = retryRes.data;
           error = retryRes.error;
         }
@@ -846,15 +930,159 @@ export async function syncLocalDataToCloud() {
   }
 }
 
-// Export local browser quotes & clients as a JSON backup object
-export function exportLocalDataBackup() {
-  const quotes = getLocalQuotes();
-  const clients = getLocalClients();
+// Export merged quotes & clients as a JSON backup object
+export function exportLocalDataBackup(extraQuotes = [], extraClients = []) {
+  const localQuotes = getLocalQuotes();
+  const localClients = getLocalClients();
+  const mergedQuotes = [...(extraQuotes || [])];
+  for (const lq of localQuotes) {
+    if (!mergedQuotes.some(mq => (lq.id && mq.id === lq.id) || (lq.quote_number && mq.quote_number === lq.quote_number))) {
+      mergedQuotes.push(lq);
+    }
+  }
+  const mergedClients = [...(extraClients || [])];
+  for (const lc of localClients) {
+    if (!mergedClients.some(mc => (lc.id && mc.id === lc.id) || (lc.name && mc.name?.toLowerCase() === lc.name?.toLowerCase()))) {
+      mergedClients.push(lc);
+    }
+  }
   return {
     exported_at: new Date().toISOString(),
-    quotes,
-    clients
+    quotes: mergedQuotes,
+    clients: mergedClients
   };
+}
+
+// Import a JSON backup file safely into localStorage (marks unsynced items ready for cloud sync)
+export function importLocalDataBackup(payload) {
+  if (!payload || typeof payload !== 'object') {
+    throw new Error('Invalid backup JSON file.');
+  }
+  const incomingQuotes = Array.isArray(payload.quotes) ? payload.quotes : [];
+  const incomingClients = Array.isArray(payload.clients) ? payload.clients : [];
+
+  const existingQuotes = getLocalQuotes();
+  let addedQuotes = 0;
+  for (const q of incomingQuotes) {
+    if (!q || !q.client_name) continue;
+    const exists = existingQuotes.some(eq => (q.id && eq.id === q.id) || (q.quote_number && eq.quote_number === q.quote_number));
+    if (!exists) {
+      existingQuotes.push({ ...q, _synced: false, _isLocalFallback: true });
+      addedQuotes += 1;
+    }
+  }
+  if (addedQuotes > 0 || existingQuotes.length > 0) saveLocalQuotes(existingQuotes);
+
+  const existingClients = getLocalClients();
+  let addedClients = 0;
+  for (const c of incomingClients) {
+    if (!c || !c.name) continue;
+    const exists = existingClients.some(ec => (c.id && ec.id === c.id) || (ec.name && ec.name.toLowerCase() === c.name.toLowerCase()));
+    if (!exists) {
+      existingClients.push({ ...c, _synced: false, _isLocalFallback: true });
+      addedClients += 1;
+    }
+  }
+  if (addedClients > 0 || existingClients.length > 0) saveLocalClients(existingClients);
+
+  return { addedQuotes, addedClients, totalQuotes: incomingQuotes.length, totalClients: incomingClients.length };
+}
+
+// --- TEAM ROLES & PERMISSIONS (Super Admin controlled, no service_role key needed!) ---
+
+const getLocalRoles = () => {
+  try {
+    const saved = JSON.parse(localStorage.getItem('meaven_team_roles') || '[]');
+    if (Array.isArray(saved) && saved.length > 0) return saved;
+  } catch {}
+  return [{
+    email: SUPER_ADMIN_EMAIL,
+    role: 'super_admin',
+    is_active: true,
+    can_delete: true,
+    can_edit_settings: true,
+    created_at: new Date().toISOString()
+  }];
+};
+
+const saveLocalRoles = (roles) => {
+  try {
+    localStorage.setItem('meaven_team_roles', JSON.stringify(roles));
+  } catch {}
+};
+
+export async function getTeamRoles() {
+  const localRoles = getLocalRoles();
+  const supabase = getSupabase();
+  if (supabase && localStorage.getItem('meaven_offline_mode') !== 'true') {
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (session) {
+        const { data, error } = await supabase
+          .from(TABLES.roles)
+          .select('*')
+          .order('created_at', { ascending: true });
+        if (!error && Array.isArray(data) && data.length > 0) {
+          saveLocalRoles(data);
+          return data;
+        }
+      }
+    } catch (e) {
+      console.warn('Could not load ai_team_roles (table may not be created yet), using local fallback', e);
+    }
+  }
+  return localRoles;
+}
+
+export async function saveTeamRole(roleObj) {
+  const cleanEmail = (roleObj.email || '').trim().toLowerCase();
+  if (!cleanEmail) throw new Error('Email is required.');
+  const isSuper = cleanEmail === SUPER_ADMIN_EMAIL;
+  const payload = {
+    email: cleanEmail,
+    role: isSuper ? 'super_admin' : (roleObj.role || 'staff'),
+    is_active: isSuper ? true : (roleObj.is_active !== false),
+    can_delete: isSuper ? true : Boolean(roleObj.can_delete),
+    can_edit_settings: isSuper ? true : Boolean(roleObj.can_edit_settings),
+    updated_at: new Date().toISOString()
+  };
+
+  const roles = getLocalRoles();
+  const idx = roles.findIndex(r => (r.email || '').toLowerCase() === cleanEmail);
+  if (idx !== -1) roles[idx] = { ...roles[idx], ...payload };
+  else roles.push({ ...payload, created_at: new Date().toISOString() });
+  saveLocalRoles(roles);
+
+  const supabase = getSupabase();
+  if (supabase && localStorage.getItem('meaven_offline_mode') !== 'true') {
+    try {
+      const { error } = await supabase.from(TABLES.roles).upsert(payload, { onConflict: 'email' });
+      if (error) throw error;
+    } catch (e) {
+      console.warn('Saved role locally; run the latest SQL migration to enforce in Supabase:', e);
+      return { ...payload, _localOnly: true, _error: e.message };
+    }
+  }
+  return payload;
+}
+
+export async function deleteTeamRole(email) {
+  const cleanEmail = (email || '').trim().toLowerCase();
+  if (cleanEmail === SUPER_ADMIN_EMAIL) {
+    throw new Error('Cannot remove Super Admin.');
+  }
+  const roles = getLocalRoles().filter(r => (r.email || '').toLowerCase() !== cleanEmail);
+  saveLocalRoles(roles);
+
+  const supabase = getSupabase();
+  if (supabase && localStorage.getItem('meaven_offline_mode') !== 'true') {
+    try {
+      await supabase.from(TABLES.roles).delete().eq('email', cleanEmail);
+    } catch (e) {
+      console.warn('Could not delete role from Supabase:', e);
+    }
+  }
+  return true;
 }
 
 // Emergency Restore All Data Backup from localStorage

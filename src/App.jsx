@@ -11,38 +11,14 @@ import {
   getClients, saveClient, deleteClient, 
   getSettings, saveSettings, getSupabase,
   getCachedSettingsSync, syncLocalDataToCloud,
-  restoreAllLocalDataBackup, forceLogout
+  restoreAllLocalDataBackup, forceLogout,
+  getTeamRoles, getNextSeqQuoteNumber, SUPER_ADMIN_EMAIL
 } from './utils/db';
 import DocumentPreview from './components/DocumentPreview';
 import Clients from './components/Clients';
 import Settings from './components/Settings';
 import Dashboard from './components/Dashboard';
 import Login from './components/Login';
-const getNextSeqQuoteNumber = (quotesList) => {
-  const prefix = 'MEA';
-  const currentYear = new Date().getFullYear();
-  const yearStr = String(currentYear);
-  
-  // Filter quotes that match the current year and the prefix (e.g., MEA-2026-XXXX)
-  const regex = new RegExp(`^${prefix}-${yearStr}-(\\d{4})$`);
-  let maxSeq = 0;
-  
-  if (Array.isArray(quotesList)) {
-    for (const q of quotesList) {
-      const qNum = q.quote_number || q.estimate_no || '';
-      const match = qNum.match(regex);
-      if (match) {
-        const seq = parseInt(match[1], 10);
-        if (seq > maxSeq) {
-          maxSeq = seq;
-        }
-      }
-    }
-  }
-  
-  const nextSeq = maxSeq + 1;
-  return `${prefix}-${yearStr}-${String(nextSeq).padStart(4, '0')}`;
-};
 
 const GEMINI_SYSTEM_PROMPT = `You are a structured quote parser for meaven.in, a premium commercial glass and aluminium solutions company based in Bangalore.
 
@@ -196,7 +172,12 @@ export default function App() {
   const userMetadata = user?.user_metadata || {};
   const userRole = userMetadata.role || 'user';
   const userEmail = user?.email?.toLowerCase() || '';
-  const isAdmin = !dbConnected || isOfflineMode || !session || userEmail === 'ravi.bhargaw@meaven.in' || userRole === 'admin';
+  const [teamRoles, setTeamRoles] = useState([]);
+  const isSuperAdmin = !dbConnected || isOfflineMode || !session || userEmail === SUPER_ADMIN_EMAIL;
+  const currentUserRoleRow = teamRoles.find(r => (r.email || '').toLowerCase() === userEmail);
+  const isBlockedUser = Boolean(session && !isOfflineMode && userEmail !== SUPER_ADMIN_EMAIL && currentUserRoleRow && currentUserRoleRow.is_active === false);
+  const canDeleteQuotes = isSuperAdmin || Boolean(currentUserRoleRow?.can_delete) || (!currentUserRoleRow && userRole === 'admin');
+  const isAdmin = isSuperAdmin || Boolean(currentUserRoleRow?.can_edit_settings) || (!currentUserRoleRow && userRole === 'admin');
   const forcePasswordReset = userMetadata.force_password_reset === true;
 
   // Active Quote State
@@ -215,6 +196,12 @@ export default function App() {
     notes: [...settings.notes],
     terms: [...settings.terms],
     adjustment: 0,
+    gst_rate: 18,
+    gst_type: 'igst',
+    show_discount_pct: false,
+    client_phone: '',
+    client_email: '',
+    client_address: '',
     subtotal: 0,
     tax: 0,
     total: 0
@@ -297,6 +284,11 @@ export default function App() {
 
     setQuotes(loadedQuotes);
     setClients(loadedClients);
+
+    try {
+      const roles = await getTeamRoles();
+      setTeamRoles(roles);
+    } catch {}
   };
 
   const handleDuplicateQuote = async (quoteToDup) => {
@@ -313,8 +305,8 @@ export default function App() {
   };
 
   const handleDeleteQuote = async (id) => {
-    if (!isAdmin) {
-      alert('Permission Denied: Only Admin users are authorized to delete quotes.');
+    if (!canDeleteQuotes) {
+      alert('Permission Denied: Only authorized users / Super Admin can delete quotes.');
       return;
     }
     if (confirm('Are you sure you want to delete this quote?')) {
@@ -340,7 +332,19 @@ export default function App() {
     loadData();
   }, []);
 
-  // Update active quote totals when items, adjustment, or discount change
+  // Browser refresh / tab close warning when active quote has unsaved edits
+  useEffect(() => {
+    const handleBeforeUnload = (e) => {
+      if (isDirty) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [isDirty]);
+
+  // Update active quote totals when items, adjustment, discount, or GST rate change
   useEffect(() => {
     const items = activeQuote.items || [];
     const grossSubtotal = items.reduce((sum, item) => sum + ((parseFloat(item.qty) || 0) * (parseFloat(item.rate) || 0)), 0);
@@ -361,9 +365,12 @@ export default function App() {
     const adjustedSubtotal = subtotalAfterItemDiscounts - quoteDiscountAmount;
     const flatAdjustment = parseFloat(activeQuote.adjustment) || 0;
     const taxableAmount = adjustedSubtotal + flatAdjustment;
+    const gstRate = activeQuote.gst_rate !== undefined && activeQuote.gst_rate !== null && activeQuote.gst_rate !== ''
+      ? parseFloat(activeQuote.gst_rate)
+      : 18;
     
-    const taxAmount = taxableAmount * 0.18;
-    const grandTotal = taxableAmount + taxAmount;
+    const taxAmount = taxableAmount * (gstRate / 100);
+    const grandTotal = Math.round(taxableAmount + taxAmount);
 
     setActiveQuote(prev => ({
       ...prev,
@@ -376,7 +383,8 @@ export default function App() {
     activeQuote.adjustment, 
     activeQuote.format, 
     activeQuote.quote_discount_pct, 
-    activeQuote.quoteDiscountPct
+    activeQuote.quoteDiscountPct,
+    activeQuote.gst_rate
   ]);
 
   // Universal Smart Paste: converts rich HTML (ChatGPT, Claude, Gemini, Word, Google Docs, web pages)
@@ -709,15 +717,19 @@ export default function App() {
     }
   };
 
-  // Saved client dropdown selection handler
+  // Saved client dropdown selection handler (also auto-fills phone, email, address & client_id)
   const handleClientSelect = (clientId) => {
     if (!clientId) return;
     const client = clients.find(c => c.id === clientId);
     if (client) {
       setActiveQuote(prev => ({
         ...prev,
+        client_id: client.id,
         client_name: client.name,
-        gstin: client.gstin || ''
+        gstin: client.gstin || '',
+        client_phone: client.phone || '',
+        client_email: client.email || '',
+        client_address: client.address || ''
       }));
       setIsDirty(true);
     }
@@ -1901,23 +1913,36 @@ Quote:
   };
 
   const handlePrint = async () => {
+    const targetQuote = previewQuote || activeQuote;
     // Automatically save the draft first if we are editing and a client name is entered
     if (!previewQuote && activeQuote.client_name?.trim()) {
       const saved = await saveQuote(activeQuote);
       if (saved) {
         setActiveQuote(saved);
+        if (saved._isLocalFallback) {
+          const reason = saved._syncError ? `\n\nReason: ${saved._syncError}` : '';
+          alert(`Warning: Before printing, your quote saved to local browser cache ONLY (cloud sync failed).${reason}`);
+        } else {
+          setIsDirty(false);
+        }
       }
-      setIsDirty(false);
       loadData();
     }
+
+    // Set a clean PDF filename (e.g. "MEA-2026-0012 - Client Name")
+    const originalTitle = document.title;
+    const qNum = targetQuote.quote_number || targetQuote.estimate_no || 'Quote';
+    const cName = (targetQuote.client_name || '').trim().replace(/[\\/:*?"<>|]/g, '');
+    document.title = cName ? `${qNum} - ${cName}` : qNum;
+
     // Force DOM update to hide headers/sidebars before browser blocks loop
     setIsPrinting(true);
-    // Show instruction overlay before print dialog
     setShowPrintTip(true);
     setTimeout(() => {
       setShowPrintTip(false);
       window.print();
       setIsPrinting(false);
+      document.title = originalTitle;
     }, 2000);
   };
 
@@ -1976,6 +2001,58 @@ Quote:
         }}
         onSettingsUpdated={loadData}
       />
+    );
+  }
+
+  // 2.5 Blocked user screen (instant lockout when Super Admin unchecks "Active" in Team Directory)
+  if (isBlockedUser) {
+    return (
+      <div style={{
+        width: '100vw',
+        height: '100vh',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        background: 'linear-gradient(135deg, #1B2B45 0%, #0F172A 100%)',
+        fontFamily: 'Inter, sans-serif',
+        padding: '20px'
+      }}>
+        <div style={{
+          maxWidth: '400px',
+          background: '#FFFFFF',
+          borderTop: '5px solid #DC2626',
+          padding: '36px 28px',
+          textAlign: 'center',
+          boxShadow: '0 20px 50px rgba(0, 0, 0, 0.3)'
+        }}>
+          <h2 style={{ fontSize: '19px', fontWeight: '700', color: '#1B2B45', margin: '0 0 10px 0' }}>
+            Access Paused
+          </h2>
+          <p style={{ fontSize: '13px', color: '#4B5563', marginBottom: '22px', lineHeight: 1.5 }}>
+            Your access to AI Quote Builder (<strong>{userEmail}</strong>) has been paused by the Super Admin.
+          </p>
+          <button
+            type="button"
+            onClick={async () => {
+              await forceLogout();
+              setSession(null);
+              setIsOfflineMode(false);
+            }}
+            style={{
+              background: '#1B2B45',
+              color: '#FFFFFF',
+              border: 'none',
+              padding: '10px 22px',
+              borderRadius: '6px',
+              fontSize: '12px',
+              fontWeight: '600',
+              cursor: 'pointer'
+            }}
+          >
+            Sign Out
+          </button>
+        </div>
+      </div>
     );
   }
 
@@ -2507,6 +2584,23 @@ Quote:
                   <Save size={13} /> {isSaving ? 'Saving...' : 'Save Draft'}
                 </button>
               </div>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', marginTop: '4px' }}>
+                <span style={{
+                  fontSize: '9.5px',
+                  fontWeight: 700,
+                  padding: '2px 8px',
+                  borderRadius: '10px',
+                  background: isDirty ? '#FFFBEB' : (activeQuote._isLocalFallback ? '#FEF2F2' : '#ECFDF5'),
+                  color: isDirty ? '#B45309' : (activeQuote._isLocalFallback ? '#991B1B' : '#047857'),
+                  border: `1px solid ${isDirty ? '#FDE68A' : (activeQuote._isLocalFallback ? '#FECACA' : '#A7F3D0')}`
+                }}>
+                  {isDirty
+                    ? '● Unsaved Changes'
+                    : (activeQuote._isLocalFallback
+                        ? '● Local Only'
+                        : (activeQuote.id ? '● Saved to Cloud' : '● New Draft'))}
+                </span>
+              </div>
             </div>
             
             <div className="panel-body space-y-4 sub-panel-content">
@@ -2858,6 +2952,53 @@ Quote:
                     />
                   </div>
                 </div>
+
+                {/* GST Rate, GST Type & Discount % Visibility */}
+                <div className="grid grid-cols-2 gap-3 pt-2 border-t border-[var(--ui-border)]">
+                  <div className="form-group mb-0">
+                    <label className="input-label">GST Rate (%)</label>
+                    <select
+                      value={activeQuote.gst_rate !== undefined && activeQuote.gst_rate !== null ? activeQuote.gst_rate : 18}
+                      onChange={(e) => updateQuoteField('gst_rate', parseFloat(e.target.value))}
+                      className="input-field cursor-pointer"
+                    >
+                      <option value={18}>18% GST</option>
+                      <option value={12}>12% GST</option>
+                      <option value={5}>5% GST</option>
+                      <option value={0}>0% / Exempt</option>
+                    </select>
+                  </div>
+                  <div className="form-group mb-0">
+                    <label className="input-label">GST Display</label>
+                    <select
+                      value={activeQuote.gst_type || 'igst'}
+                      onChange={(e) => updateQuoteField('gst_type', e.target.value)}
+                      className="input-field cursor-pointer"
+                    >
+                      <option value="igst">IGST (Single Line)</option>
+                      <option value="cgst_sgst">CGST + SGST (Split)</option>
+                    </select>
+                  </div>
+                </div>
+
+                <label style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '7px',
+                  fontSize: '11px',
+                  color: '#3C4A6B',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  paddingTop: '2px'
+                }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(activeQuote.show_discount_pct)}
+                    onChange={(e) => updateQuoteField('show_discount_pct', e.target.checked)}
+                    style={{ cursor: 'pointer', width: 'auto' }}
+                  />
+                  Show discount % in PDF (off = shows ₹ amount only)
+                </label>
               </div>
 
               {/* Card 3: Executive Summary (AI) */}
@@ -3270,6 +3411,23 @@ Quote:
                   }}>
                     Payment Schedule
                   </span>
+                  {(() => {
+                    const totalPct = (activeQuote.payment_schedule || []).reduce((s, m) => s + (parseFloat(m.pct) || 0), 0);
+                    const ok = Math.abs(totalPct - 100) < 0.01;
+                    return (
+                      <span style={{
+                        fontSize: '9.5px',
+                        fontWeight: 700,
+                        padding: '2px 7px',
+                        borderRadius: '10px',
+                        background: ok ? '#ECFDF5' : '#FFFBEB',
+                        color: ok ? '#047857' : '#B45309',
+                        border: `1px solid ${ok ? '#A7F3D0' : '#FDE68A'}`
+                      }}>
+                        Total: {Math.round(totalPct * 100) / 100}%
+                      </span>
+                    );
+                  })()}
                   <button
                     type="button"
                     onClick={handleAddMilestone}
@@ -3555,6 +3713,7 @@ Quote:
                 onViewSettings={() => setActiveTab('settings')}
                 onViewClients={() => setActiveTab('clients')}
                 isAdmin={isAdmin}
+                canDelete={canDeleteQuotes}
               />
             </div>
           </div>
@@ -3576,6 +3735,7 @@ Quote:
                 onDeleteClient={handleDeleteClientCRM}
                 onBack={() => setActiveTab('form')}
                 isAdmin={isAdmin}
+                canDelete={canDeleteQuotes}
               />
             </div>
           </div>
@@ -3596,6 +3756,9 @@ Quote:
                 onBack={() => setActiveTab('form')}
                 currentUserEmail={userEmail}
                 isAdmin={isAdmin}
+                isSuperAdmin={isSuperAdmin}
+                quotes={quotes}
+                clients={clients}
                 onDataRestored={loadData}
                 onLogout={async () => {
                   if (activeTab === 'form' && isDirty) {
@@ -3639,7 +3802,7 @@ Quote:
 
         {/* Live Preview Canvas */}
         <div className="w-full pb-28 flex justify-center">
-          <DocumentPreview quote={previewQuote || activeQuote} settings={settings} />
+          <DocumentPreview quote={previewQuote || activeQuote} settings={settings} clients={clients} />
         </div>
 
         {/* Bottom bar: Print / Save PDF button (full width, navy fill) */}

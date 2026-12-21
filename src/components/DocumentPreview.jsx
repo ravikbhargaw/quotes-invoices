@@ -197,7 +197,7 @@ function FormattedText({ text, fontSize = '12.5px', color = '#3C4A6B', lineHeigh
   );
 }
 
-export default function DocumentPreview({ quote, settings }) {
+export default function DocumentPreview({ quote, settings, clients = [] }) {
   const rawLogoSrc = settings?.companyLogo || "/quotes_logo.png";
   const [logoSrc, setLogoSrc] = useState(rawLogoSrc);
 
@@ -243,27 +243,44 @@ export default function DocumentPreview({ quote, settings }) {
   const flatAdjustment = parseFloat(quote.adjustment) || 0;
   const taxableAmount = adjustedSubtotal + flatAdjustment;
 
-  // GST @ 18%
-  const tax = taxableAmount * 0.18;
-  const grandTotal = taxableAmount + tax;
+  // GST configuration (supports 18%, 12%, 5%, 0%, and IGST vs CGST+SGST)
+  const gstRate = quote.gst_rate !== undefined && quote.gst_rate !== null && quote.gst_rate !== ''
+    ? parseFloat(quote.gst_rate)
+    : 18;
+  const gstType = quote.gst_type || 'igst'; // 'igst' | 'cgst_sgst'
+  const showDiscountPct = Boolean(quote.show_discount_pct);
 
-  // Number to Words in Indian Rupees
+  const tax = taxableAmount * (gstRate / 100);
+  const exactGrandTotal = taxableAmount + tax;
+  const grandTotal = Math.round(exactGrandTotal);
+  const roundOff = grandTotal - exactGrandTotal;
+
+  // Lookup linked client contact info if quote doesn't store it yet
+  const linkedClient = Array.isArray(clients)
+    ? clients.find(c => (quote.client_id && c.id === quote.client_id) || (quote.client_name && c.name?.toLowerCase() === quote.client_name?.toLowerCase()))
+    : null;
+  const clientPhone = quote.client_phone || linkedClient?.phone || '';
+  const clientEmail = quote.client_email || linkedClient?.email || '';
+  const clientAddress = quote.client_address || linkedClient?.address || '';
+
+  // Smart colon splitter for Notes & Terms: only bold prefix when ": " appears early and isn't a URL or time
+  const splitNoteTitle = (str) => {
+    const text = String(str || '');
+    const idx = text.indexOf(': ');
+    if (idx > 0 && idx <= 45) {
+      const prefix = text.slice(0, idx);
+      if (!/https?$/i.test(prefix) && !/\d$/.test(prefix)) {
+        return { title: prefix, body: text.slice(idx + 2) };
+      }
+    }
+    return null;
+  };
+
+  // Number to Words in Indian Rupees (handles negative amounts and large values cleanly)
   const numberToWords = (num) => {
     const a = ['', 'One ', 'Two ', 'Three ', 'Four ', 'Five ', 'Six ', 'Seven ', 'Eight ', 'Nine ', 'Ten ', 'Eleven ', 'Twelve ', 'Thirteen ', 'Fourteen ', 'Fifteen ', 'Sixteen ', 'Seventeen ', 'Eighteen ', 'Nineteen '];
     const b = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
 
-    num = Math.round(num);
-    if (num === 0) return 'Zero Rupees';
-    if (num.toString().length > 9) return 'overflow';
-    
-    let crore = Math.floor(num / 10000000);
-    let lakh = Math.floor((num % 10000000) / 100000);
-    let thousand = Math.floor((num % 100000) / 1000);
-    let hundred = Math.floor((num % 1000) / 100);
-    let tens = num % 100;
-
-    let words = 'Indian Rupee ';
-    
     const convertTens = (n) => {
       if (n < 20) return a[n];
       let val = b[Math.floor(n / 10)];
@@ -271,16 +288,43 @@ export default function DocumentPreview({ quote, settings }) {
       return val + ' ';
     };
 
-    if (crore > 0) words += convertTens(crore) + 'Crore ';
-    if (lakh > 0) words += convertTens(lakh) + 'Lakh ';
-    if (thousand > 0) words += convertTens(thousand) + 'Thousand ';
-    if (hundred > 0) words += convertTens(hundred) + 'Hundred ';
-    if (tens > 0) {
-      if (words !== 'Indian Rupee ') words += 'and ';
-      words += convertTens(tens);
+    const convertUnderCrore = (n) => {
+      let out = '';
+      const lakh = Math.floor(n / 100000);
+      const thousand = Math.floor((n % 100000) / 1000);
+      const hundred = Math.floor((n % 1000) / 100);
+      const tens = n % 100;
+      if (lakh > 0) out += convertTens(lakh) + 'Lakh ';
+      if (thousand > 0) out += convertTens(thousand) + 'Thousand ';
+      if (hundred > 0) out += convertTens(hundred) + 'Hundred ';
+      if (tens > 0) {
+        if (out) out += 'and ';
+        out += convertTens(tens);
+      }
+      return out;
+    };
+
+    const rounded = Math.round(Number(num) || 0);
+    if (rounded === 0) return 'Zero Rupees Only';
+    const isNegative = rounded < 0;
+    const absNum = Math.abs(rounded);
+
+    const crorePart = Math.floor(absNum / 10000000);
+    const remainder = absNum % 10000000;
+
+    let words = '';
+    if (crorePart > 0) {
+      if (crorePart >= 100) {
+        words += convertUnderCrore(crorePart) + 'Crore ';
+      } else {
+        words += convertTens(crorePart) + 'Crore ';
+      }
     }
-    
-    return words.trim() + ' Only';
+    if (remainder > 0) {
+      words += convertUnderCrore(remainder);
+    }
+
+    return `${isNegative ? 'Minus ' : ''}Indian Rupee ${words.trim()} Only`;
   };
 
   const displayDate = () => {
@@ -546,6 +590,14 @@ export default function DocumentPreview({ quote, settings }) {
                 color: '#FFFFFF'
               }}>{quote.gstin || '—'}</span>
             </div>
+
+            {(clientPhone || clientEmail || clientAddress) && (
+              <div style={{ width: '100%', paddingTop: '10px', borderTop: '1px solid rgba(255,255,255,0.08)', display: 'flex', flexWrap: 'wrap', gap: '16px', fontSize: '11px', color: '#D7DDEB' }}>
+                {clientPhone && <span><strong style={{ color: '#8D9BBB', fontSize: '9px', letterSpacing: '1px', textTransform: 'uppercase', marginRight: '6px' }}>Phone</strong>{clientPhone}</span>}
+                {clientEmail && <span><strong style={{ color: '#8D9BBB', fontSize: '9px', letterSpacing: '1px', textTransform: 'uppercase', marginRight: '6px' }}>Email</strong>{clientEmail}</span>}
+                {clientAddress && <span style={{ maxWidth: '100%' }}><strong style={{ color: '#8D9BBB', fontSize: '9px', letterSpacing: '1px', textTransform: 'uppercase', marginRight: '6px' }}>Address</strong>{clientAddress}</span>}
+              </div>
+            )}
           </div>
 
         </div>{/* end z-index wrapper */}
@@ -761,19 +813,21 @@ export default function DocumentPreview({ quote, settings }) {
                           ₹{Math.round(item.rate || 0).toLocaleString('en-IN')}
                         </span>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                          <span style={{ 
-                            fontSize: '8.5px', 
-                            fontWeight: '700', 
-                            color: '#047857', 
-                            background: '#ECFDF5', 
-                            border: '1px solid #A7F3D0', 
-                            borderRadius: '3px', 
-                            padding: '0 4px', 
-                            lineHeight: '14px',
-                            fontFamily: 'Inter, sans-serif'
-                          }}>
-                            {itemDiscount}% OFF
-                          </span>
+                          {showDiscountPct && (
+                            <span style={{ 
+                              fontSize: '8.5px', 
+                              fontWeight: '700', 
+                              color: '#047857', 
+                              background: '#ECFDF5', 
+                              border: '1px solid #A7F3D0', 
+                              borderRadius: '3px', 
+                              padding: '0 4px', 
+                              lineHeight: '14px',
+                              fontFamily: 'Inter, sans-serif'
+                            }}>
+                              {itemDiscount}% OFF
+                            </span>
+                          )}
                           <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: '11.5px', color: colors.proposed, fontWeight: '700' }}>
                             ₹{Math.round(item.rate * (1 - itemDiscount / 100)).toLocaleString('en-IN')}
                           </span>
@@ -798,21 +852,39 @@ export default function DocumentPreview({ quote, settings }) {
       </div>
 
       {/* E. TOTALS BLOCK */}
-      <div style={{ display: 'flex', justifyContent: 'flex-end', padding: '24px 52px 0 32px' }}>
+      <div className="totals-block" style={{ display: 'flex', justifyContent: 'flex-end', padding: '24px 52px 0 32px' }}>
         <div style={{ width: '100%', maxWidth: '380px', display: 'flex', flexDirection: 'column', gap: '8px', textAlign: 'right' }}>
           
           <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11.5px', color: colors.inkSoft }}>
-            <span>Subtotal (Gross)</span>
+            <span>Subtotal {totalItemDiscounts > 0 ? '(Gross)' : ''}</span>
             <span style={{ fontFamily: 'JetBrains Mono, monospace', fontWeight: '500', color: colors.ink }}>
-              ₹{Math.round(subtotalAfterItemDiscounts).toLocaleString('en-IN')}
+              ₹{Math.round(grossSubtotal).toLocaleString('en-IN')}
             </span>
           </div>
 
+          {totalItemDiscounts > 0 && (
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11.5px', color: colors.proposed, fontWeight: '600' }}>
+              <span>Item Discounts</span>
+              <span style={{ fontFamily: 'JetBrains Mono, monospace' }}>
+                − ₹{Math.round(totalItemDiscounts).toLocaleString('en-IN')}
+              </span>
+            </div>
+          )}
+
           {quoteDiscountPct > 0 && (
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11.5px', color: colors.proposed, fontWeight: '600' }}>
-              <span>Quote Discount ({quoteDiscountPct}%)</span>
+              <span>Discount{showDiscountPct ? ` (${quoteDiscountPct}%)` : ''}</span>
               <span style={{ fontFamily: 'JetBrains Mono, monospace' }}>
                 − ₹{Math.round(quoteDiscountAmount).toLocaleString('en-IN')}
+              </span>
+            </div>
+          )}
+
+          {flatAdjustment !== 0 && (
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11.5px', color: flatAdjustment < 0 ? colors.proposed : colors.inkSoft, fontWeight: '600' }}>
+              <span>Adjustment</span>
+              <span style={{ fontFamily: 'JetBrains Mono, monospace' }}>
+                {flatAdjustment < 0 ? '− ' : '+ '}₹{Math.round(Math.abs(flatAdjustment)).toLocaleString('en-IN')}
               </span>
             </div>
           )}
@@ -833,14 +905,47 @@ export default function DocumentPreview({ quote, settings }) {
             </span>
           </div>
 
-          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11.5px', color: colors.inkSoft }}>
-            <span style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-              GST (18%) <span style={{ fontSize: '8px', background: 'rgba(58, 97, 134, 0.05)', color: colors.inkSoft, padding: '1px 4px', borderRadius: '3px', fontWeight: '700' }}>TAX</span>
-            </span>
-            <span style={{ fontFamily: 'JetBrains Mono, monospace', color: colors.ink }}>
-              ₹{Math.round(tax).toLocaleString('en-IN')}
-            </span>
-          </div>
+          {gstRate > 0 ? (
+            gstType === 'cgst_sgst' ? (
+              <>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11.5px', color: colors.inkSoft }}>
+                  <span>CGST ({gstRate / 2}%)</span>
+                  <span style={{ fontFamily: 'JetBrains Mono, monospace', color: colors.ink }}>
+                    ₹{(tax / 2).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11.5px', color: colors.inkSoft }}>
+                  <span>SGST ({gstRate / 2}%)</span>
+                  <span style={{ fontFamily: 'JetBrains Mono, monospace', color: colors.ink }}>
+                    ₹{(tax / 2).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </span>
+                </div>
+              </>
+            ) : (
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11.5px', color: colors.inkSoft }}>
+                <span style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                  IGST ({gstRate}%) <span style={{ fontSize: '8px', background: 'rgba(58, 97, 134, 0.05)', color: colors.inkSoft, padding: '1px 4px', borderRadius: '3px', fontWeight: '700' }}>TAX</span>
+                </span>
+                <span style={{ fontFamily: 'JetBrains Mono, monospace', color: colors.ink }}>
+                  ₹{tax.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </span>
+              </div>
+            )
+          ) : (
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11.5px', color: colors.inkSoft }}>
+              <span>GST (0% / Exempt)</span>
+              <span style={{ fontFamily: 'JetBrains Mono, monospace', color: colors.ink }}>₹0</span>
+            </div>
+          )}
+
+          {Math.abs(roundOff) >= 0.01 && (
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '10.5px', color: colors.inkSoft }}>
+              <span>Round Off</span>
+              <span style={{ fontFamily: 'JetBrains Mono, monospace', color: colors.ink }}>
+                {roundOff >= 0 ? '+' : '−'}₹{Math.abs(roundOff).toFixed(2)}
+              </span>
+            </div>
+          )}
 
           {/* Grand Total Bar */}
           <div style={{ 
@@ -857,7 +962,7 @@ export default function DocumentPreview({ quote, settings }) {
               Grand Total
             </span>
             <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: '18px', fontWeight: '800' }}>
-              ₹{Math.round(grandTotal).toLocaleString('en-IN')}
+              ₹{grandTotal.toLocaleString('en-IN')}
             </span>
           </div>
         </div>
@@ -926,13 +1031,16 @@ export default function DocumentPreview({ quote, settings }) {
       )}
 
       {/* G. TERMS OF PARTNERSHIP */}
-      {(quote.payment_schedule || []).length > 0 && (
+      {(quote.payment_schedule || []).length > 0 && (() => {
+        const msCount = quote.payment_schedule.length;
+        const cols = msCount === 1 ? 1 : (msCount === 2 ? 2 : (msCount === 4 ? 2 : 3));
+        return (
         <div style={{ padding: '24px 32px 0 32px', textAlign: 'left' }}>
           <h2 style={sectionHeadingStyle}>
             {quote.format === 'proposal' ? 'Terms of Partnership' : 'Payment Schedule'}
           </h2>
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '16px' }}>
-            {(quote.payment_schedule || []).slice(0, 3).map((ms, idx) => {
+          <div style={{ display: 'grid', gridTemplateColumns: `repeat(${cols}, 1fr)`, gap: '16px' }}>
+            {quote.payment_schedule.map((ms, idx) => {
               const pctValue = parseFloat(ms.pct) || 0;
               const milestoneAmount = grandTotal * (pctValue / 100);
 
@@ -981,7 +1089,8 @@ export default function DocumentPreview({ quote, settings }) {
             })}
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* H. CARE NOTES & TERMS AND CONDITIONS */}
       <div style={{ padding: '24px 32px 0 32px', textAlign: 'left' }}>
@@ -999,13 +1108,13 @@ export default function DocumentPreview({ quote, settings }) {
             </h3>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
               {(quote.notes || []).map((note, idx) => {
-                const hasColon = note.includes(':');
+                const split = splitNoteTitle(note);
                 return (
                   <div key={idx} style={{ fontSize: '11px', paddingBottom: '6px', borderBottom: `1px solid ${colors.lineSoft}` }}>
-                    {hasColon ? (
+                    {split ? (
                       <>
-                        <strong style={{ display: 'block', color: colors.ink, marginBottom: '2px' }}>{note.split(':')[0]}</strong>
-                        <span style={{ color: colors.inkSoft }}>{note.split(':').slice(1).join(':')}</span>
+                        <strong style={{ display: 'block', color: colors.ink, marginBottom: '2px' }}>{split.title}</strong>
+                        <span style={{ color: colors.inkSoft }}>{split.body}</span>
                       </>
                     ) : (
                       <span style={{ color: colors.ink }}>{note}</span>
@@ -1028,13 +1137,13 @@ export default function DocumentPreview({ quote, settings }) {
             </h3>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
               {(quote.terms || []).map((term, idx) => {
-                const hasColon = term.includes(':');
+                const split = splitNoteTitle(term);
                 return (
                   <div key={idx} style={{ fontSize: '11px', paddingBottom: '6px', borderBottom: `1px solid ${colors.lineSoft}` }}>
-                    {hasColon ? (
+                    {split ? (
                       <>
-                        <strong style={{ display: 'block', color: colors.ink, marginBottom: '2px' }}>{term.split(':')[0]}</strong>
-                        <span style={{ color: colors.inkSoft }}>{term.split(':').slice(1).join(':')}</span>
+                        <strong style={{ display: 'block', color: colors.ink, marginBottom: '2px' }}>{split.title}</strong>
+                        <span style={{ color: colors.inkSoft }}>{split.body}</span>
                       </>
                     ) : (
                       <span style={{ color: colors.ink }}>{term}</span>

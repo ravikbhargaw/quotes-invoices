@@ -11,26 +11,52 @@ export default function Dashboard({
   onDeleteQuote, 
   onCreateNewQuote,
   onToggleStatus,
-  isAdmin
+  isAdmin,
+  canDelete
 }) {
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('All');
+  const [formatFilter, setFormatFilter] = useState('All');
+  const [dateFilter, setDateFilter] = useState('All');
+  const allowDelete = canDelete !== undefined ? canDelete : isAdmin;
 
   const stats = useMemo(() => {
     const total = quotes.length;
     const finalised = quotes.filter(q => q.status === 'Finalised' || q.status === 'Approved');
-    const totalRevenue = finalised.reduce((sum, q) => sum + (parseFloat(q.total) || 0), 0);
-    return { total, finalised: finalised.length, finalisedRevenue: totalRevenue };
+    const finalisedRevenue = finalised.reduce((sum, q) => sum + (parseFloat(q.total) || 0), 0);
+    const totalPipeline = quotes
+      .filter(q => q.status !== 'Declined')
+      .reduce((sum, q) => sum + (parseFloat(q.total) || 0), 0);
+    return { total, finalised: finalised.length, finalisedRevenue, totalPipeline };
   }, [quotes]);
 
   const filteredQuotes = useMemo(() => {
+    const now = new Date();
+    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+    const startOfYear = new Date(now.getFullYear(), 0, 1).getTime();
+    const last30Days = now.getTime() - 30 * 24 * 60 * 60 * 1000;
+
     const filtered = quotes.filter(q => {
       const matchesSearch =
         q.quote_number?.toLowerCase().includes(searchTerm.toLowerCase()) ||
         q.client_name?.toLowerCase().includes(searchTerm.toLowerCase()) ||
         (q.reference && q.reference.toLowerCase().includes(searchTerm.toLowerCase()));
       const matchesStatus = statusFilter === 'All' || q.status === statusFilter;
-      return matchesSearch && matchesStatus;
+      const matchesFormat = formatFilter === 'All' || (q.format || 'proposal') === formatFilter;
+
+      let matchesDate = true;
+      if (dateFilter !== 'All') {
+        const ts = new Date(q.date || q.created_at || 0).getTime();
+        if (!isNaN(ts)) {
+          if (dateFilter === 'month') matchesDate = ts >= startOfMonth;
+          else if (dateFilter === '30d') matchesDate = ts >= last30Days;
+          else if (dateFilter === 'year') matchesDate = ts >= startOfYear;
+        } else {
+          matchesDate = false;
+        }
+      }
+
+      return matchesSearch && matchesStatus && matchesFormat && matchesDate;
     });
 
     return filtered.sort((a, b) => {
@@ -43,7 +69,7 @@ export default function Dashboard({
       const timeB = getVal(b.updated_at) || getVal(b.created_at) || getVal(b.date);
       return timeB - timeA;
     });
-  }, [quotes, searchTerm, statusFilter]);
+  }, [quotes, searchTerm, statusFilter, formatFilter, dateFilter]);
 
   const formatDate = (dateStr) => {
     if (!dateStr) return 'No Date';
@@ -58,51 +84,78 @@ export default function Dashboard({
     <div className="space-y-4 animate-fade-in no-print">
 
       {/* Quick Summary Row */}
-      <div className="grid grid-cols-2 gap-2 bg-white border border-[var(--ui-border)] p-4 rounded-xl text-xs shadow-sm">
+      <div className="grid grid-cols-3 gap-2 bg-white border border-[var(--ui-border)] p-3.5 rounded-xl text-xs shadow-sm">
         <div>
-          <span className="text-[9px] text-[var(--ui-text-muted)] uppercase block font-bold tracking-wider">Finalised Projects</span>
-          <strong className="text-md font-outfit text-[var(--ui-accent,#B8933E)]">
+          <span className="text-[8.5px] text-[var(--ui-text-muted)] uppercase block font-bold tracking-wider">Finalised</span>
+          <strong className="text-sm font-outfit text-[var(--ui-accent,#B8933E)]">
             {stats.finalised} / {stats.total}
           </strong>
         </div>
+        <div className="text-center">
+          <span className="text-[8.5px] text-[var(--ui-text-muted)] uppercase block font-bold tracking-wider">Pipeline</span>
+          <strong className="text-sm font-mono text-zinc-700">
+            ₹{Math.round(stats.totalPipeline).toLocaleString('en-IN')}
+          </strong>
+        </div>
         <div className="text-right">
-          <span className="text-[9px] text-[var(--ui-text-muted)] uppercase block font-bold tracking-wider">Revenue Secured</span>
-          <strong className="text-md font-mono text-zinc-800">
-            ₹{stats.finalisedRevenue.toLocaleString('en-IN')}
+          <span className="text-[8.5px] text-[var(--ui-text-muted)] uppercase block font-bold tracking-wider">Secured</span>
+          <strong className="text-sm font-mono text-emerald-700">
+            ₹{Math.round(stats.finalisedRevenue).toLocaleString('en-IN')}
           </strong>
         </div>
       </div>
 
       {/* Filters + New Quote */}
-      <div className="bg-white border border-[var(--ui-border)] p-4 rounded-xl space-y-3 shadow-sm">
-        <div className="grid grid-cols-2 gap-2">
-          <div className="relative">
-            <Search className="absolute left-2.5 top-2.5 text-[var(--ui-text-muted)]" size={14} />
-            <input
-              type="text"
-              placeholder="Search quote #, client..."
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="input-field pl-8 text-xs w-full"
-              style={{ padding: '6px 8px 6px 28px' }}
-            />
-          </div>
+      <div className="bg-white border border-[var(--ui-border)] p-4 rounded-xl space-y-2.5 shadow-sm">
+        <div className="relative">
+          <Search className="absolute left-2.5 top-2.5 text-[var(--ui-text-muted)]" size={14} />
+          <input
+            type="text"
+            placeholder="Search quote #, client, subject..."
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            className="input-field pl-8 text-xs w-full"
+            style={{ padding: '6px 8px 6px 28px' }}
+          />
+        </div>
+        <div className="grid grid-cols-3 gap-2">
           <select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value)}
-            className="input-field cursor-pointer text-xs w-full"
-            style={{ padding: '6px 8px' }}
+            className="input-field cursor-pointer text-[11px] w-full"
+            style={{ padding: '5px 6px' }}
           >
-            <option value="All">All Statuses</option>
+            <option value="All">All Status</option>
             <option value="Draft">Draft</option>
             <option value="Finalised">Finalised</option>
             <option value="Sent">Sent</option>
             <option value="Approved">Approved</option>
             <option value="Declined">Declined</option>
           </select>
+          <select
+            value={formatFilter}
+            onChange={(e) => setFormatFilter(e.target.value)}
+            className="input-field cursor-pointer text-[11px] w-full"
+            style={{ padding: '5px 6px' }}
+          >
+            <option value="All">All Types</option>
+            <option value="proposal">Proposal</option>
+            <option value="estimate">Estimate</option>
+          </select>
+          <select
+            value={dateFilter}
+            onChange={(e) => setDateFilter(e.target.value)}
+            className="input-field cursor-pointer text-[11px] w-full"
+            style={{ padding: '5px 6px' }}
+          >
+            <option value="All">All Time</option>
+            <option value="month">This Month</option>
+            <option value="30d">Last 30 Days</option>
+            <option value="year">This Year</option>
+          </select>
         </div>
         <button onClick={onCreateNewQuote} className="btn text-xs py-1.5 w-full mt-1">
-          <Plus size={14} /> New Blank Quote
+          <Plus size={14} /> New Quote
         </button>
       </div>
 
@@ -127,7 +180,7 @@ export default function Dashboard({
               onDuplicate={() => onDuplicateQuote(q)}
               onDelete={() => onDeleteQuote(q.id)}
               onToggleStatus={(quote, newStatus) => onToggleStatus && onToggleStatus(quote, newStatus)}
-              isAdmin={isAdmin}
+              isAdmin={allowDelete}
             />
           ))}
         </div>

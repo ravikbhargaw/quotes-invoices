@@ -1,33 +1,42 @@
 import React, { useState, useEffect } from 'react';
-import { 
-  Save, Database, Sparkles, FileText, ClipboardList, Trash2, Plus, 
-  RotateCcw, AlertCircle, CheckCircle, WifiOff, LogOut, RefreshCw
+import {
+  Save, Database, Sparkles, FileText, ClipboardList, Trash2, Plus,
+  RotateCcw, AlertCircle, CheckCircle, WifiOff, LogOut, RefreshCw, Upload, Shield
 } from 'lucide-react';
 import {
   testSupabaseConnection,
   restoreAllLocalDataBackup,
   exportLocalDataBackup,
+  importLocalDataBackup,
+  getTeamRoles,
+  saveTeamRole,
+  deleteTeamRole,
+  SUPER_ADMIN_EMAIL,
   DEFAULT_SUPABASE_URL,
   DEFAULT_SUPABASE_ANON_KEY
 } from '../utils/db';
 
-export default function Settings({ settings, onSaveSettings, currentUserEmail, isAdmin, onLogout, onDataRestored }) {
+export default function Settings({
+  settings,
+  onSaveSettings,
+  currentUserEmail,
+  isAdmin,
+  isSuperAdmin,
+  quotes = [],
+  clients = [],
+  onLogout,
+  onDataRestored
+}) {
   const [activeTab, setActiveTab] = useState('defaults'); // 'defaults', 'gemini', 'products', 'supabase', 'team'
   const [localSettings, setLocalSettings] = useState({ ...settings });
-  const isUserAdmin = isAdmin || currentUserEmail?.toLowerCase() === 'ravi.bhargaw@meaven.in';
+  const isUserSuperAdmin = Boolean(isSuperAdmin || currentUserEmail?.toLowerCase() === SUPER_ADMIN_EMAIL);
+  const isUserAdmin = Boolean(isAdmin || isUserSuperAdmin);
 
-  // Team Management states
-  const [teamUsers, setTeamUsers] = useState(() => {
-    try {
-      const saved = localStorage.getItem('meaven_team_users');
-      return saved ? JSON.parse(saved) : [];
-    } catch (e) {
-      return [];
-    }
-  });
+  // Team Management states (backed by ai_team_roles — zero service_role key required!)
+  const [teamUsers, setTeamUsers] = useState([]);
   const [newUserEmail, setNewUserEmail] = useState('');
   const [newUserPassword, setNewUserPassword] = useState('');
-  const [newUserRole, setNewUserRole] = useState('user');
+  const [newUserRole, setNewUserRole] = useState('staff');
   const [creatingUser, setCreatingUser] = useState(false);
   const [loadingUsers, setLoadingUsers] = useState(false);
   const [teamError, setTeamError] = useState('');
@@ -40,7 +49,6 @@ export default function Settings({ settings, onSaveSettings, currentUserEmail, i
   // Connection states
   const [testingConnection, setTestingConnection] = useState(false);
   const [connStatus, setConnStatus] = useState(null);
-  const [syncStatus, setSyncStatus] = useState(null);
 
   useEffect(() => {
     if (activeTab === 'team') {
@@ -49,36 +57,13 @@ export default function Settings({ settings, onSaveSettings, currentUserEmail, i
   }, [activeTab]);
 
   const fetchTeamUsers = async () => {
-    const url = localSettings.supabaseUrl?.trim();
-    const serviceKey = localSettings.serviceRoleKey?.trim();
-
-    if (!url || !serviceKey) {
-      try {
-        const saved = localStorage.getItem('meaven_team_users');
-        if (saved) setTeamUsers(JSON.parse(saved));
-      } catch (e) {}
-      setLoadingUsers(false);
-      return;
-    }
-
     setLoadingUsers(true);
     setTeamError('');
     try {
-      const { createClient } = await import('@supabase/supabase-js');
-      const adminClient = createClient(url, serviceKey, {
-        auth: { persistSession: false }
-      });
-      const { data: { users }, error } = await adminClient.auth.admin.listUsers();
-      if (error) throw error;
-      const userList = users || [];
-      setTeamUsers(userList);
-      localStorage.setItem('meaven_team_users', JSON.stringify(userList));
+      const roles = await getTeamRoles();
+      setTeamUsers(roles);
     } catch (e) {
-      console.error(e);
-      try {
-        const saved = localStorage.getItem('meaven_team_users');
-        if (saved) setTeamUsers(JSON.parse(saved));
-      } catch (err) {}
+      setTeamError(e.message || 'Could not load team directory.');
     } finally {
       setLoadingUsers(false);
     }
@@ -86,13 +71,13 @@ export default function Settings({ settings, onSaveSettings, currentUserEmail, i
 
   const handleCreateUser = async (e) => {
     e.preventDefault();
-    if (!newUserEmail.trim() || !newUserPassword.trim()) {
+    const cleanEmail = newUserEmail.trim().toLowerCase();
+    if (!cleanEmail || !newUserPassword.trim()) {
       setTeamError('Please fill in both email and password.');
       return;
     }
 
     const url = localSettings.supabaseUrl?.trim() || DEFAULT_SUPABASE_URL;
-    const serviceKey = localSettings.serviceRoleKey?.trim();
     const anonKey = localSettings.supabaseAnonKey?.trim() || DEFAULT_SUPABASE_ANON_KEY;
 
     setCreatingUser(true);
@@ -100,68 +85,37 @@ export default function Settings({ settings, onSaveSettings, currentUserEmail, i
     setTeamSuccess('');
     try {
       const { createClient } = await import('@supabase/supabase-js');
-      let createdId = 'usr_' + Date.now();
-      
-      if (serviceKey) {
-        // Preferred Method: Admin API using Service Role Key
-        const adminClient = createClient(url, serviceKey, {
-          auth: { persistSession: false }
-        });
-        const { data, error } = await adminClient.auth.admin.createUser({
-          email: newUserEmail.trim(),
-          password: newUserPassword.trim(),
-          email_confirm: true,
-          user_metadata: {
+      const tempClient = createClient(url, anonKey, {
+        auth: { persistSession: false }
+      });
+      const { error } = await tempClient.auth.signUp({
+        email: cleanEmail,
+        password: newUserPassword.trim(),
+        options: {
+          data: {
             role: newUserRole,
             force_password_reset: true
           }
-        });
-        if (error) throw error;
-        if (data?.user?.id) createdId = data.user.id;
-      } else {
-        // Automatic Fallback: Use standard signup with public Anon key
-        const tempClient = createClient(url, anonKey, {
-          auth: { persistSession: false }
-        });
-        const { data, error } = await tempClient.auth.signUp({
-          email: newUserEmail.trim(),
-          password: newUserPassword.trim(),
-          options: {
-            data: {
-              role: newUserRole,
-              force_password_reset: true
-            }
-          }
-        });
-        if (error) throw error;
-        if (data?.user?.id) createdId = data.user.id;
-      }
+        }
+      });
+      if (error) throw error;
 
-      const newAccountObj = {
-        id: createdId,
-        email: newUserEmail.trim(),
-        user_metadata: {
-          role: newUserRole,
-          force_password_reset: true
-        },
-        created_at: new Date().toISOString()
-      };
-
-      setTeamUsers(prev => {
-        const filtered = prev.filter(u => u.email?.toLowerCase() !== newUserEmail.trim().toLowerCase());
-        const updated = [...filtered, newAccountObj];
-        try {
-          localStorage.setItem('meaven_team_users', JSON.stringify(updated));
-        } catch (err) {}
-        return updated;
+      const savedRole = await saveTeamRole({
+        email: cleanEmail,
+        role: newUserRole,
+        is_active: true,
+        can_delete: newUserRole === 'admin',
+        can_edit_settings: newUserRole === 'admin'
       });
 
-      setTeamSuccess(`Account for ${newUserEmail.trim()} created successfully! The user can now log in.`);
+      setTeamSuccess(
+        savedRole._localOnly
+          ? `Account created for ${cleanEmail}! (Role saved locally — run the one-time SQL snippet to enforce permissions in Supabase.)`
+          : `Account for ${cleanEmail} created & permissions saved! They can sign in now.`
+      );
       setNewUserEmail('');
       setNewUserPassword('');
-      if (serviceKey) {
-        fetchTeamUsers();
-      }
+      await fetchTeamUsers();
     } catch (e) {
       console.error(e);
       setTeamError(e.message || 'Failed to create user account.');
@@ -170,37 +124,49 @@ export default function Settings({ settings, onSaveSettings, currentUserEmail, i
     }
   };
 
-  const handleDeleteUser = async (userId, userEmail) => {
-    if (!confirm(`Are you sure you want to delete ${userEmail}'s access?`)) return;
-
-    const url = localSettings.supabaseUrl?.trim();
-    const serviceKey = localSettings.serviceRoleKey?.trim();
-
+  const handleUpdateRoleField = async (userRow, patch) => {
     setTeamError('');
     setTeamSuccess('');
     try {
-      if (url && serviceKey) {
-        const { createClient } = await import('@supabase/supabase-js');
-        const adminClient = createClient(url, serviceKey, {
-          auth: { persistSession: false }
-        });
-        const { error } = await adminClient.auth.admin.deleteUser(userId);
-        if (error) throw error;
-      }
-      setTeamUsers(prev => {
-        const updated = prev.filter(u => u.id !== userId && u.email?.toLowerCase() !== userEmail.toLowerCase());
-        try {
-          localStorage.setItem('meaven_team_users', JSON.stringify(updated));
-        } catch (e) {}
-        return updated;
-      });
-      setTeamSuccess(`Account deleted successfully.`);
-      if (url && serviceKey) {
-        fetchTeamUsers();
+      const updated = { ...userRow, ...patch };
+      const res = await saveTeamRole(updated);
+      setTeamUsers(prev => prev.map(u => u.email?.toLowerCase() === updated.email?.toLowerCase() ? { ...u, ...updated } : u));
+      if (res._localOnly) {
+        setTeamSuccess('Permission updated locally (run the one-time SQL snippet so Supabase enforces it globally).');
+      } else {
+        setTeamSuccess(`Updated access for ${updated.email}.`);
       }
     } catch (e) {
-      console.error(e);
-      setTeamError(e.message || 'Failed to delete user account.');
+      setTeamError(e.message || 'Failed to update role.');
+    }
+  };
+
+  const handleDeleteUser = async (userEmail) => {
+    if (!confirm(`Remove ${userEmail} from the team directory? (You can also just click "Blocked" to pause their access.)`)) return;
+    setTeamError('');
+    setTeamSuccess('');
+    try {
+      await deleteTeamRole(userEmail);
+      setTeamUsers(prev => prev.filter(u => u.email?.toLowerCase() !== userEmail.toLowerCase()));
+      setTeamSuccess(`${userEmail} removed from team directory.`);
+    } catch (e) {
+      setTeamError(e.message || 'Failed to remove user.');
+    }
+  };
+
+  const handleImportBackup = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    e.target.value = '';
+    try {
+      const text = await file.text();
+      const json = JSON.parse(text);
+      const res = importLocalDataBackup(json);
+      if (onDataRestored) await onDataRestored();
+      alert(`Backup imported!\n- Added ${res.addedQuotes} new quote(s) (file had ${res.totalQuotes})\n- Added ${res.addedClients} new client(s) (file had ${res.totalClients})\n\nUnsynced items will automatically sync to Supabase if you are signed in.`);
+    } catch (err) {
+      console.error(err);
+      alert('Failed to import backup: ' + (err.message || err));
     }
   };
 
@@ -321,7 +287,7 @@ export default function Settings({ settings, onSaveSettings, currentUserEmail, i
               { key: 'gemini', label: 'AI Keys' },
               { key: 'products', label: 'Catalog' },
               { key: 'supabase', label: 'Supabase DB' },
-              ...(isUserAdmin ? [{ key: 'team', label: 'Team Directory' }] : [])
+              ...(isUserSuperAdmin ? [{ key: 'team', label: 'Team Directory' }] : [])
             ].map((tab) => {
               const active = activeTab === tab.key;
               return (
@@ -352,7 +318,7 @@ export default function Settings({ settings, onSaveSettings, currentUserEmail, i
             <button
               type="button"
               onClick={() => {
-                const payload = exportLocalDataBackup();
+                const payload = exportLocalDataBackup(quotes, clients);
                 const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
                 const url = URL.createObjectURL(blob);
                 const a = document.createElement('a');
@@ -375,10 +341,30 @@ export default function Settings({ settings, onSaveSettings, currentUserEmail, i
                 alignItems: 'center',
                 gap: '5px'
               }}
-              title="Download a JSON backup file of all local quotes and clients"
+              title="Download a JSON backup file of all cloud & local quotes and clients"
             >
               <Save size={13} /> Download Backup
             </button>
+
+            <label
+              style={{
+                fontSize: '11px',
+                fontWeight: '600',
+                padding: '6px 12px',
+                color: '#1B2B45',
+                backgroundColor: '#FFFFFF',
+                border: '1px solid #CBD5E1',
+                borderRadius: '6px',
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '5px'
+              }}
+              title="Restore quotes and clients from a downloaded .json backup file"
+            >
+              <Upload size={13} /> Import Backup
+              <input type="file" accept=".json,application/json" onChange={handleImportBackup} style={{ display: 'none' }} />
+            </label>
 
             <button
               type="button"
@@ -469,21 +455,22 @@ export default function Settings({ settings, onSaveSettings, currentUserEmail, i
               />
             </div>
 
-            {isUserAdmin && (
-               <div className="form-group">
-                 <label className="input-label">Service Role Key (Secret Admin Key)</label>
-                 <input 
-                   type="password" 
-                   value={localSettings.serviceRoleKey || ''} 
-                   onChange={(e) => handleInputChange('serviceRoleKey', e.target.value)}
-                   placeholder="Paste Supabase service_role key here..."
-                   className="input-field font-mono text-xs"
-                 />
-                 <span style={{ fontSize: '9px', color: 'var(--ui-text-muted)', display: 'block', marginTop: '4px' }}>
-                   Used to manage team directory accounts. Never shared with other users.
-                 </span>
-               </div>
-             )}
+            <div style={{
+              padding: '10px 12px',
+              borderRadius: '8px',
+              background: '#ECFDF5',
+              border: '1px solid #A7F3D0',
+              fontSize: '10.5px',
+              color: '#065F46',
+              display: 'flex',
+              alignItems: 'flex-start',
+              gap: '6px'
+            }}>
+              <Shield size={14} className="shrink-0 mt-0.5" />
+              <span>
+                <strong>Protected Mode:</strong> The master <code>service_role</code> key has been removed from this app for your safety. Team access &amp; permissions are controlled in <strong>Team Directory</strong>.
+              </span>
+            </div>
 
             {/* Test Connection Result */}
             {connStatus && (
@@ -906,32 +893,20 @@ export default function Settings({ settings, onSaveSettings, currentUserEmail, i
           </div>
         )}
 
-        {activeTab === 'team' && isUserAdmin && (
+        {activeTab === 'team' && isUserSuperAdmin && (
           <div className="space-y-4">
             <div className="flex items-center justify-between bg-zinc-900 text-white p-3.5 rounded-xl shadow-sm">
               <div>
                 <h3 className="text-xs font-bold uppercase tracking-wide text-zinc-100 flex items-center gap-2">
-                  Team Directory Management
+                  <Shield size={14} className="text-amber-400" /> Super Admin Team Control
                 </h3>
-                <p className="text-[10px] text-zinc-400 mt-0.5">Manage portal credentials and access privileges for your team.</p>
+                <p className="text-[10px] text-zinc-400 mt-0.5">Add staff, pause/block access, and control permissions right here — no Supabase login needed.</p>
               </div>
               <div className="text-right pl-3 border-l border-zinc-700">
-                <span className="text-[8.5px] uppercase tracking-wider text-amber-400 font-bold block">Total Accounts</span>
-                <span className="text-base font-black font-outfit text-white">{teamUsers.length} Users</span>
+                <span className="text-[8.5px] uppercase tracking-wider text-amber-400 font-bold block">Total Users</span>
+                <span className="text-base font-black font-outfit text-white">{teamUsers.length}</span>
               </div>
             </div>
-
-            {!localSettings.serviceRoleKey?.trim() && (
-              <div className="p-2.5 rounded-lg bg-indigo-50/70 border border-indigo-100 text-indigo-900 text-xs space-y-1">
-                <div className="font-semibold flex items-center gap-1.5 text-indigo-700">
-                  <Sparkles size={14} className="shrink-0" />
-                  Instant Team Account Creation Active
-                </div>
-                <p className="text-[10.5px] text-zinc-600 leading-relaxed">
-                  Enter an email &amp; password below to create a team user account immediately. No manual setup required!
-                </p>
-              </div>
-            )}
 
             {teamError && (
               <div className="p-2.5 rounded bg-rose-50 border border-rose-100 text-rose-700 text-xs">
@@ -947,9 +922,9 @@ export default function Settings({ settings, onSaveSettings, currentUserEmail, i
 
             {/* Create User Form */}
             <form onSubmit={handleCreateUser} className="p-3 bg-zinc-50 border border-zinc-200 rounded-lg space-y-3">
-              <h4 className="text-[10.5px] font-bold text-zinc-700 uppercase">Create New Team Account</h4>
+              <h4 className="text-[10.5px] font-bold text-zinc-700 uppercase">Add New Team Member</h4>
               <div className="grid grid-cols-2 gap-2">
-                <div className="form-group">
+                <div className="form-group mb-0">
                   <label className="input-label text-[10px]">Email Address (Login ID)</label>
                   <input 
                     type="email" 
@@ -960,7 +935,7 @@ export default function Settings({ settings, onSaveSettings, currentUserEmail, i
                     className="input-field text-xs py-1.5 font-mono"
                   />
                 </div>
-                <div className="form-group">
+                <div className="form-group mb-0">
                   <label className="input-label text-[10px]">Temporary Password</label>
                   <input 
                     type="text" 
@@ -978,12 +953,12 @@ export default function Settings({ settings, onSaveSettings, currentUserEmail, i
                     <input 
                       type="radio" 
                       name="role" 
-                      value="user" 
-                      checked={newUserRole === 'user'} 
-                      onChange={() => setNewUserRole('user')} 
+                      value="staff" 
+                      checked={newUserRole === 'staff'} 
+                      onChange={() => setNewUserRole('staff')} 
                       className="cursor-pointer"
                     />
-                    Standard User
+                    Staff (No Delete)
                   </label>
                   <label className="flex items-center gap-1.5 text-xs text-zinc-600 font-semibold cursor-pointer">
                     <input 
@@ -1001,61 +976,98 @@ export default function Settings({ settings, onSaveSettings, currentUserEmail, i
                   type="submit" 
                   disabled={creatingUser} 
                   className="btn text-xs px-4 py-1.5"
+                  style={{ width: 'auto' }}
                 >
-                  {creatingUser ? 'Registering...' : 'Create Account'}
+                  {creatingUser ? 'Adding...' : 'Create Account'}
                 </button>
               </div>
             </form>
 
-            {/* Users List with Login IDs */}
+            {/* Users List with Live Permission Toggles */}
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <h4 className="text-[10.5px] font-bold text-zinc-700 uppercase">
-                  Active Team Accounts ({teamUsers.length})
+                  Team Permissions ({teamUsers.length})
                 </h4>
                 {loadingUsers && <span className="text-[10px] text-zinc-400">Loading...</span>}
               </div>
 
               {loadingUsers ? (
-                <p className="text-xs text-zinc-400">Loading directory list...</p>
-              ) : teamUsers.length === 0 ? (
-                <div className="p-3 border border-zinc-200 border-dashed rounded-lg text-center text-xs text-zinc-400">
-                  No active team accounts listed. Create your first team user using the form above!
-                </div>
+                <p className="text-xs text-zinc-400">Loading team list...</p>
               ) : (
                 <div className="border border-zinc-200 divide-y divide-zinc-200 rounded-lg overflow-hidden bg-white shadow-sm">
-                  {teamUsers.map((tu, idx) => (
-                    <div key={tu.id || idx} className="p-3 flex items-center justify-between text-xs hover:bg-zinc-50 transition-colors">
-                      <div className="space-y-1">
-                        <div className="flex items-center gap-2">
-                          <span className="text-[10px] font-bold text-zinc-400">Login ID:</span>
-                          <strong className="text-zinc-900 font-mono text-xs">{tu.email}</strong>
-                          <span className={`text-[8.5px] px-1.5 py-0.2 rounded font-extrabold uppercase ${
-                            tu.user_metadata?.role === 'admin' || tu.email?.toLowerCase() === 'ravi.bhargaw@meaven.in'
-                              ? 'bg-amber-50 border border-amber-200 text-amber-900' 
-                              : 'bg-zinc-100 border border-zinc-200 text-zinc-600'
-                          }`}>
-                            {tu.email?.toLowerCase() === 'ravi.bhargaw@meaven.in' ? 'Super Admin' : (tu.user_metadata?.role || 'user')}
-                          </span>
+                  {teamUsers.map((tu, idx) => {
+                    const isSuper = tu.email?.toLowerCase() === SUPER_ADMIN_EMAIL;
+                    const isActive = isSuper ? true : (tu.is_active !== false);
+                    return (
+                      <div key={tu.email || idx} className="p-3 space-y-2 text-xs hover:bg-zinc-50 transition-colors">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <strong className="text-zinc-900 font-mono text-[11px] truncate">{tu.email}</strong>
+                            <span style={{
+                              fontSize: '8.5px',
+                              padding: '1px 6px',
+                              borderRadius: '4px',
+                              fontWeight: 800,
+                              textTransform: 'uppercase',
+                              background: isSuper ? '#FEF3C7' : (isActive ? '#ECFDF5' : '#FEE2E2'),
+                              color: isSuper ? '#92400E' : (isActive ? '#065F46' : '#991B1B'),
+                              border: `1px solid ${isSuper ? '#FDE68A' : (isActive ? '#A7F3D0' : '#FECACA')}`
+                            }}>
+                              {isSuper ? 'Super Admin' : (isActive ? (tu.role || 'staff') : 'Blocked')}
+                            </span>
+                          </div>
+                          {!isSuper && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteUser(tu.email)}
+                              className="p-1 hover:bg-rose-50 text-rose-500 rounded border border-transparent hover:border-rose-200 transition-colors"
+                              title="Remove from team directory"
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          )}
                         </div>
-                        {tu.user_metadata?.force_password_reset && (
-                          <div className="flex items-center gap-1 text-[9px] text-amber-700 font-medium">
-                            <span className="inline-block w-1.5 h-1.5 rounded-full bg-amber-500"></span>
-                            Pending Password Reset on first login
+
+                        {!isSuper && (
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center', fontSize: '10.5px', color: '#374151' }}>
+                            <label className="flex items-center gap-1 cursor-pointer font-semibold">
+                              <input
+                                type="checkbox"
+                                checked={isActive}
+                                onChange={(e) => handleUpdateRoleField(tu, { is_active: e.target.checked })}
+                              />
+                              Active
+                            </label>
+                            <label className="flex items-center gap-1 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(tu.can_delete)}
+                                onChange={(e) => handleUpdateRoleField(tu, { can_delete: e.target.checked })}
+                              />
+                              Can Delete
+                            </label>
+                            <label className="flex items-center gap-1 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(tu.can_edit_settings)}
+                                onChange={(e) => handleUpdateRoleField(tu, { can_edit_settings: e.target.checked })}
+                              />
+                              Can Edit Settings
+                            </label>
+                            <select
+                              value={tu.role || 'staff'}
+                              onChange={(e) => handleUpdateRoleField(tu, { role: e.target.value })}
+                              style={{ fontSize: '10px', padding: '2px 6px', borderRadius: '4px', border: '1px solid #D1D5DB', background: '#FFFFFF' }}
+                            >
+                              <option value="staff">Staff</option>
+                              <option value="admin">Admin</option>
+                            </select>
                           </div>
                         )}
                       </div>
-                      {tu.email?.toLowerCase() !== 'ravi.bhargaw@meaven.in' && (
-                        <button 
-                          onClick={() => handleDeleteUser(tu.id, tu.email)}
-                          className="p-1 hover:bg-rose-50 text-rose-500 rounded border border-transparent hover:border-rose-200 transition-colors"
-                          title="Revoke Access"
-                        >
-                          <Trash2 size={13} />
-                        </button>
-                      )}
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
