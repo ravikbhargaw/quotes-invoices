@@ -383,7 +383,7 @@ export default function DocumentPreview({ quote, settings, clients = [] }) {
     <div className="doc-container" id="docCanvas" style={{ background: colors.paper, color: colors.ink, fontFamily: 'Inter, sans-serif' }}>
       
       {/* A. HEADER — exact spec from Antigravity_Prompt_Header_Exact_Spec.md */}
-      <div className="doc-header" style={{ 
+      <div className="doc-header pq-header" style={{ 
         background: 'linear-gradient(160deg, #0D1B33 0%, #16294A 100%)',
         color: '#FFFFFF', 
         padding: '40px 44px 34px 44px',
@@ -412,7 +412,7 @@ export default function DocumentPreview({ quote, settings, clients = [] }) {
         <div style={{ position: 'relative', zIndex: 1 }}>
 
           {/* ROW 1: Brand (left) + Proposal meta (right) */}
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '20px' }}>
+          <div className="pq-header-row" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '20px' }}>
 
             {/* LEFT: Brand block — logo on top, sub-label below, column layout */}
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '6px', margin: 0, padding: 0 }}>
@@ -451,7 +451,7 @@ export default function DocumentPreview({ quote, settings, clients = [] }) {
             </div>
 
             {/* RIGHT: Proposal meta — text-align right */}
-            <div style={{ textAlign: 'right', display: 'flex', flexDirection: 'column', alignItems: 'flex-end' }}>
+            <div className="pq-header-meta" style={{ textAlign: 'right', display: 'flex', flexDirection: 'column', alignItems: 'flex-end' }}>
               {/* Line 1: PROPOSAL label */}
               <span style={{
                 fontFamily: 'Inter, sans-serif',
@@ -535,7 +535,7 @@ export default function DocumentPreview({ quote, settings, clients = [] }) {
           )}
 
           {/* ROW 3: Facts row — border-top divider, flex with fixed 40px gap (NOT space-between) */}
-          <div style={{
+          <div className="pq-facts-row" style={{
             marginTop: '26px',
             borderTop: '1px solid rgba(255,255,255,0.12)',
             paddingTop: '22px',
@@ -631,7 +631,7 @@ export default function DocumentPreview({ quote, settings, clients = [] }) {
 
       {/* B. EXECUTIVE SUMMARY */}
       {quote.format === 'proposal' && quote.desc && (
-        <div style={{ padding: '24px 32px 0 32px' }}>
+        <div className="pq-section" style={{ padding: '24px 32px 0 32px' }}>
           <div style={{ 
             background: colors.card, 
             borderRadius: '14px', 
@@ -650,7 +650,7 @@ export default function DocumentPreview({ quote, settings, clients = [] }) {
 
       {/* C. SPECIFICATION COMPARISON */}
       {quote.format === 'proposal' && items.some(item => item.client_spec || item.proposed_spec || item.our_offer) && (
-        <div style={{ padding: '24px 32px 0 32px', textAlign: 'left' }}>
+        <div className="pq-section" style={{ padding: '24px 32px 0 32px', textAlign: 'left' }}>
           <h2 style={sectionHeadingStyle}>
             Where We've Upgraded Your Spec
           </h2>
@@ -669,7 +669,7 @@ export default function DocumentPreview({ quote, settings, clients = [] }) {
                   gap: '12px'
                 }}>
                   {/* Two spec columns */}
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '20px' }}>
+                  <div className="pq-spec-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '20px' }}>
                     {/* Client Spec */}
                     <div style={{ borderLeft: `3px solid ${colors.standard}`, paddingLeft: '12px' }}>
                       <span style={{ fontSize: '9px', fontWeight: '700', textTransform: 'uppercase', color: colors.standard, letterSpacing: '0.05em', display: 'block', marginBottom: '4px' }}>
@@ -715,7 +715,7 @@ export default function DocumentPreview({ quote, settings, clients = [] }) {
       )}
 
       {/* D. COMMERCIAL SPECIFICATIONS */}
-      <div style={{ padding: '24px 32px 0 32px', textAlign: 'left' }}>
+      <div className="pq-section" style={{ padding: '24px 32px 0 32px', textAlign: 'left' }}>
         <h2 style={sectionHeadingStyle}>
           Commercial Specifications
         </h2>
@@ -728,7 +728,7 @@ export default function DocumentPreview({ quote, settings, clients = [] }) {
             return (
               <div 
                 key={index} 
-                className="line-item"
+                className="line-item pq-item-card"
                 style={{ 
                   background: colors.card, 
                   borderRadius: '14px', 
@@ -818,7 +818,7 @@ export default function DocumentPreview({ quote, settings, clients = [] }) {
                 </div>
 
                 {/* Right Columns: Qty, Rate, Amount (Fixed widths to prevent overlap) */}
-                <div style={{ 
+                <div className="pq-item-prices" style={{ 
                   display: 'grid', 
                   gridTemplateColumns: '60px 100px 80px', 
                   gap: '8px', 
@@ -878,7 +878,7 @@ export default function DocumentPreview({ quote, settings, clients = [] }) {
       </div>
 
       {/* E. TOTALS BLOCK */}
-      <div className="totals-block" style={{ display: 'flex', justifyContent: 'flex-end', padding: '24px 52px 0 32px' }}>
+      <div className="totals-block pq-totals-wrap" style={{ display: 'flex', justifyContent: 'flex-end', padding: '24px 52px 0 32px' }}>
         <div style={{ width: '100%', maxWidth: '380px', display: 'flex', flexDirection: 'column', gap: '8px', textAlign: 'right' }}>
           
           <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11.5px', color: colors.inkSoft }}>
@@ -1013,11 +1013,11 @@ export default function DocumentPreview({ quote, settings, clients = [] }) {
 
       {/* F. PROJECT TIMELINE */}
       {quote.format === 'proposal' && (quote.timeline_steps || []).length > 0 && (
-        <div style={{ padding: '24px 32px 0 32px', textAlign: 'left' }}>
+        <div className="pq-section" style={{ padding: '24px 32px 0 32px', textAlign: 'left' }}>
           <h2 style={sectionHeadingStyle}>
             Project Execution Timeline
           </h2>
-          <div style={{ 
+          <div className="pq-timeline-grid" style={{ 
             display: 'grid', 
             gridTemplateColumns: `repeat(${Math.min((quote.timeline_steps || []).length, 4)}, 1fr)`, 
             gap: '12px' 
@@ -1061,11 +1061,11 @@ export default function DocumentPreview({ quote, settings, clients = [] }) {
         const msCount = quote.payment_schedule.length;
         const cols = msCount === 1 ? 1 : (msCount === 2 ? 2 : (msCount === 4 ? 2 : 3));
         return (
-        <div style={{ padding: '24px 32px 0 32px', textAlign: 'left' }}>
+        <div className="pq-section" style={{ padding: '24px 32px 0 32px', textAlign: 'left' }}>
           <h2 style={sectionHeadingStyle}>
             {quote.format === 'proposal' ? 'Terms of Partnership' : 'Payment Schedule'}
           </h2>
-          <div style={{ display: 'grid', gridTemplateColumns: `repeat(${cols}, 1fr)`, gap: '16px' }}>
+          <div className="pq-milestones-grid" style={{ display: 'grid', gridTemplateColumns: `repeat(${cols}, 1fr)`, gap: '16px' }}>
             {quote.payment_schedule.map((ms, idx) => {
               const pctValue = parseFloat(ms.pct) || 0;
               const milestoneAmount = grandTotal * (pctValue / 100);
@@ -1119,8 +1119,8 @@ export default function DocumentPreview({ quote, settings, clients = [] }) {
       })()}
 
       {/* H. CARE NOTES & TERMS AND CONDITIONS */}
-      <div style={{ padding: '24px 32px 0 32px', textAlign: 'left' }}>
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '20px' }}>
+      <div className="pq-section" style={{ padding: '24px 32px 0 32px', textAlign: 'left' }}>
+        <div className="pq-notes-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '20px' }}>
           
           {/* Notes Card */}
           <div className="notes-card" style={{ 
@@ -1184,7 +1184,7 @@ export default function DocumentPreview({ quote, settings, clients = [] }) {
       </div>
 
       {/* I. BANK DETAILS & FOOTER */}
-      <div className="doc-footer" style={{ 
+      <div className="doc-footer pq-footer" style={{ 
         background: colors.navyDeep, 
         color: '#FFFFFF',
         padding: '20px 44px', 
@@ -1195,7 +1195,7 @@ export default function DocumentPreview({ quote, settings, clients = [] }) {
         overflow: 'hidden'
       }}>
         {/* Left-aligned Bank Details Row */}
-        <div style={{
+        <div className="pq-bank-grid" style={{
           display: 'grid',
           gridTemplateColumns: '180px 1fr',
           gap: '6px 0',

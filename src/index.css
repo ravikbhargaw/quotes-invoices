@@ -1148,3 +1148,99 @@ body {
     }
   }
 }
+
+/* ── PUBLIC SHARE LINK MODE (Native Scrolling + Mobile/Tablet Responsive) ── */
+html.public-quote-mode,
+body.public-quote-mode {
+  height: auto !important;
+  min-height: 100vh !important;
+  overflow-y: auto !important;
+  overflow-x: hidden !important;
+  -webkit-overflow-scrolling: touch;
+  background: #ECEAE4 !important;
+}
+
+@media screen and (max-width: 720px) {
+  body.public-quote-mode .pq-wrapper {
+    padding: 12px 10px !important;
+  }
+
+  body.public-quote-mode .doc-container {
+    border-radius: 12px !important;
+    max-width: 100% !important;
+  }
+
+  body.public-quote-mode .pq-header {
+    padding: 24px 18px 22px 18px !important;
+    border-radius: 12px !important;
+  }
+
+  body.public-quote-mode .pq-header-row {
+    flex-direction: column !important;
+    align-items: flex-start !important;
+    gap: 14px !important;
+  }
+
+  body.public-quote-mode .pq-header-meta {
+    align-items: flex-start !important;
+    text-align: left !important;
+  }
+
+  body.public-quote-mode .pq-facts-row {
+    gap: 16px 24px !important;
+    margin-top: 18px !important;
+    padding-top: 16px !important;
+  }
+
+  body.public-quote-mode .pq-section {
+    padding: 18px 14px 0 14px !important;
+  }
+
+  body.public-quote-mode .pq-spec-grid,
+  body.public-quote-mode .pq-notes-grid,
+  body.public-quote-mode .pq-timeline-grid,
+  body.public-quote-mode .pq-milestones-grid {
+    grid-template-columns: 1fr !important;
+    gap: 12px !important;
+  }
+
+  body.public-quote-mode .pq-item-card {
+    grid-template-columns: 28px 1fr !important;
+    padding: 14px !important;
+    gap: 8px 10px !important;
+  }
+
+  body.public-quote-mode .pq-item-prices {
+    grid-column: 1 / -1 !important;
+    grid-template-columns: 1fr 1fr 1fr !important;
+    padding-top: 10px !important;
+    margin-top: 4px !important;
+    border-top: 1px dashed #E6E3DA !important;
+    text-align: left !important;
+    height: auto !important;
+  }
+
+  body.public-quote-mode .pq-item-prices > div:last-child {
+    text-align: right !important;
+  }
+
+  body.public-quote-mode .pq-totals-wrap {
+    padding: 18px 14px 0 14px !important;
+    justify-content: stretch !important;
+  }
+
+  body.public-quote-mode .pq-totals-wrap > div {
+    max-width: 100% !important;
+  }
+
+  body.public-quote-mode .pq-footer {
+    padding: 20px 18px !important;
+    margin-top: 24px !important;
+  }
+
+  body.public-quote-mode .pq-bank-grid {
+    grid-template-columns: 120px 1fr !important;
+    font-size: 11px !important;
+    gap: 6px 8px !important;
+  }
+}

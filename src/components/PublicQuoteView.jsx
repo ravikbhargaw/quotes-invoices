@@ -9,6 +9,16 @@ export default function PublicQuoteView({ token, isPreview = false }) {
   const [quote, setQuote] = useState(null);
   const [branding, setBranding] = useState({ companyLogo: null, bankDetails: null, logoHeight: 40 });
 
+  // Enable native page scrolling on public share links (overrides main app's body overflow: hidden)
+  useEffect(() => {
+    document.body.classList.add('public-quote-mode');
+    document.documentElement.classList.add('public-quote-mode');
+    return () => {
+      document.body.classList.remove('public-quote-mode');
+      document.documentElement.classList.remove('public-quote-mode');
+    };
+  }, []);
+
   useEffect(() => {
     let active = true;
     const loadSharedQuote = async () => {
@@ -47,7 +57,7 @@ export default function PublicQuoteView({ token, isPreview = false }) {
   if (loading) {
     return (
       <div style={{
-        minHeight: '100vh',
+        minHeight: '100dvh',
         display: 'flex',
         flexDirection: 'column',
         alignItems: 'center',
@@ -58,7 +68,7 @@ export default function PublicQuoteView({ token, isPreview = false }) {
         gap: '12px'
       }}>
         <Loader2 size={28} className="animate-spin" style={{ color: '#B8933E' }} />
-        <span style={{ fontSize: '13px', fontWeight: 600 }}>Loading quote…</span>
+        <span style={{ fontSize: '14px', fontWeight: 600 }}>Loading quote…</span>
       </div>
     );
   }
@@ -66,7 +76,7 @@ export default function PublicQuoteView({ token, isPreview = false }) {
   if (error) {
     return (
       <div style={{
-        minHeight: '100vh',
+        minHeight: '100dvh',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
@@ -76,10 +86,11 @@ export default function PublicQuoteView({ token, isPreview = false }) {
       }}>
         <div style={{
           maxWidth: '420px',
+          width: '100%',
           background: '#FFFFFF',
           borderTop: '4px solid #DC2626',
           borderRadius: '10px',
-          padding: '32px 28px',
+          padding: '32px 24px',
           textAlign: 'center',
           boxShadow: '0 10px 30px rgba(0,0,0,0.08)'
         }}>
@@ -87,7 +98,7 @@ export default function PublicQuoteView({ token, isPreview = false }) {
           <h2 style={{ margin: '0 0 8px', fontSize: '18px', fontWeight: 700, color: '#12213F' }}>
             Quote Unavailable
           </h2>
-          <p style={{ margin: 0, fontSize: '13px', color: '#4B5563', lineHeight: 1.5 }}>
+          <p style={{ margin: 0, fontSize: '14px', color: '#4B5563', lineHeight: 1.5 }}>
             {error}
           </p>
         </div>
@@ -96,37 +107,53 @@ export default function PublicQuoteView({ token, isPreview = false }) {
   }
 
   return (
-    <div style={{ minHeight: '100vh', background: '#ECEAE4', fontFamily: 'Inter, sans-serif', paddingBottom: '48px' }}>
-      {/* Clean top bar for client (hidden when printing PDF) */}
-      <div className="no-print" style={{
+    <div style={{
+      minHeight: '100dvh',
+      width: '100%',
+      background: '#ECEAE4',
+      fontFamily: 'Inter, sans-serif',
+      paddingBottom: '48px',
+      boxSizing: 'border-box'
+    }}>
+      {/* Sticky thumb-friendly top bar (hidden when printing PDF) */}
+      <div className="no-print pq-topbar" style={{
         position: 'sticky',
         top: 0,
         zIndex: 50,
+        width: '100%',
         background: '#0D1B33',
         color: '#FFFFFF',
-        padding: '12px 20px',
+        padding: '12px 16px',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
         gap: '12px',
-        boxShadow: '0 2px 12px rgba(13,27,51,0.18)'
+        boxShadow: '0 2px 14px rgba(13,27,51,0.22)',
+        boxSizing: 'border-box'
       }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
-          <strong style={{ fontSize: '13px', letterSpacing: '0.03em', whiteSpace: 'nowrap' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0 }}>
+          <strong style={{
+            fontSize: '14px',
+            letterSpacing: '0.03em',
+            whiteSpace: 'nowrap',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            fontFamily: 'Plus Jakarta Sans, sans-serif'
+          }}>
             {quote.quote_number}
           </strong>
-          {isPreview && (
+          {isPreview ? (
             <span style={{
-              fontSize: '9.5px',
+              fontSize: '10px',
               fontWeight: 700,
-              textTransform: 'uppercase',
-              padding: '2px 8px',
-              borderRadius: '100px',
-              background: 'rgba(245,158,11,0.2)',
               color: '#FCD34D',
-              border: '1px solid rgba(252,211,77,0.4)'
+              whiteSpace: 'nowrap'
             }}>
-              Preview Mode (view not counted)
+              Preview (not counted)
+            </span>
+          ) : (
+            <span style={{ fontSize: '10.5px', color: '#B9C2D6', whiteSpace: 'nowrap' }}>
+              Meaven Designs
             </span>
           )}
         </div>
@@ -137,25 +164,30 @@ export default function PublicQuoteView({ token, isPreview = false }) {
           style={{
             display: 'inline-flex',
             alignItems: 'center',
-            gap: '6px',
+            justifyContent: 'center',
+            gap: '7px',
             background: '#B8933E',
             color: '#FFFFFF',
             border: 'none',
-            padding: '8px 16px',
-            borderRadius: '8px',
-            fontSize: '12px',
+            minHeight: '42px',
+            padding: '10px 18px',
+            borderRadius: '10px',
+            fontSize: '13px',
             fontWeight: 700,
             cursor: 'pointer',
-            whiteSpace: 'nowrap'
+            whiteSpace: 'nowrap',
+            flexShrink: 0,
+            boxShadow: '0 2px 8px rgba(0,0,0,0.2)',
+            WebkitTapHighlightColor: 'transparent'
           }}
         >
-          <Printer size={14} /> Download / Print PDF
+          <Printer size={16} /> Download PDF
         </button>
       </div>
 
-      {/* Responsive wrapper so mobile WhatsApp browsers can scroll/view comfortably */}
-      <div style={{ padding: '24px 14px', overflowX: 'auto' }}>
-        <div style={{ maxWidth: '820px', margin: '0 auto', minWidth: '320px' }}>
+      {/* Full-width readable container across phone, tablet & laptop */}
+      <div className="pq-wrapper" style={{ padding: '24px 16px', width: '100%', boxSizing: 'border-box' }}>
+        <div style={{ width: '100%', maxWidth: '820px', margin: '0 auto' }}>
           <DocumentPreview
             quote={quote}
             settings={{
