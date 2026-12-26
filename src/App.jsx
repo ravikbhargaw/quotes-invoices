@@ -316,7 +316,6 @@ function QuoteBuilderApp() {
 
     setQuotes(loadedQuotes);
 
-    const supabase = getSupabase();
     if (supabase) {
       const { data: lp } = await supabase.from('lite_projects').select('estimate_no');
       setPushedEstimateNos(new Set((lp || []).map((r) => r.estimate_no).filter(Boolean)));
