@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { Plus, Search, Copy, Edit3, Trash2, Eye } from 'lucide-react';
+import { Plus, Search, Copy, Edit3, Trash2, Eye, FolderUp, Check } from 'lucide-react';
 
 /* ─── Main Dashboard ──────────────────────────────────────────────────────── */
 export default function Dashboard({ 
@@ -11,6 +11,8 @@ export default function Dashboard({
   onDeleteQuote, 
   onCreateNewQuote,
   onToggleStatus,
+  onPushToProjects,
+  pushedEstimateNos,
   isAdmin,
   canDelete
 }) {
@@ -183,6 +185,8 @@ export default function Dashboard({
               onDuplicate={() => onDuplicateQuote(q)}
               onDelete={() => onDeleteQuote(q.id)}
               onToggleStatus={(quote, newStatus) => onToggleStatus && onToggleStatus(quote, newStatus)}
+              onPushToProjects={() => onPushToProjects && onPushToProjects(q)}
+              isPushed={pushedEstimateNos?.has(q.quote_number || q.estimate_no)}
               isAdmin={allowDelete}
             />
           ))}
@@ -194,7 +198,7 @@ export default function Dashboard({
 }
 
 /* ─── Isolated Quote Card — 100% inline styles, zero CSS conflict ─────────── */
-function QuoteCard({ q, formatDate, previewQuote, onPreview, onEdit, onDuplicate, onDelete, onToggleStatus, isAdmin }) {
+function QuoteCard({ q, formatDate, previewQuote, onPreview, onEdit, onDuplicate, onDelete, onToggleStatus, onPushToProjects, isPushed, isAdmin }) {
   const [loadHover, setLoadHover]  = useState(false);
   const [dupHover,  setDupHover]   = useState(false);
   const [delHover,  setDelHover]   = useState(false);
@@ -529,6 +533,27 @@ function QuoteCard({ q, formatDate, previewQuote, onPreview, onEdit, onDuplicate
           <Copy size={13} strokeWidth={2} stroke="currentColor" />
           Duplicate
         </button>
+
+        {/* Push to Projects (only when Finalised / Approved) */}
+        {(q.status === 'Finalised' || q.status === 'Approved') && (
+          <button
+            disabled={isPushed}
+            onClick={(e) => { e.stopPropagation(); if (!isPushed) onPushToProjects(); }}
+            title={isPushed ? 'Already in Projects Lite' : 'Push Quote, Items & Milestones to Projects Lite'}
+            style={{
+              ...btnBase,
+              flex: 1,
+              borderRight: isAdmin ? '1px solid #EAE5D8' : 'none',
+              background: isPushed ? '#ECFDF5' : '#F0FDFA',
+              color: isPushed ? '#059669' : '#0F766E',
+              cursor: isPushed ? 'default' : 'pointer',
+              opacity: isPushed ? 0.85 : 1,
+            }}
+          >
+            {isPushed ? <Check size={13} strokeWidth={2.5} /> : <FolderUp size={13} strokeWidth={2} />}
+            {isPushed ? 'In Projects' : 'To Projects'}
+          </button>
+        )}
 
         {/* Delete — fixed 40px, icon only (Admin Only) */}
         {isAdmin && (

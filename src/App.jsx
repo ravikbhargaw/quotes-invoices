@@ -101,6 +101,7 @@ function QuoteBuilderApp() {
   };
   const [isDirty, setIsDirty] = useState(false);
   const [quotes, setQuotes] = useState([]);
+  const [pushedEstimateNos, setPushedEstimateNos] = useState(new Set());
   const [clients, setClients] = useState([]);
   const [settings, setSettings] = useState(getCachedSettingsSync());
   const [dbConnected, setDbConnected] = useState(false);
@@ -314,6 +315,12 @@ function QuoteBuilderApp() {
     }
 
     setQuotes(loadedQuotes);
+
+    const supabase = getSupabase();
+    if (supabase) {
+      const { data: lp } = await supabase.from('lite_projects').select('estimate_no');
+      setPushedEstimateNos(new Set((lp || []).map((r) => r.estimate_no).filter(Boolean)));
+    }
     setClients(loadedClients);
 
     try {
@@ -2358,6 +2365,97 @@ Quote:
     );
   }
 
+  const handlePushToProjects = async (q) => {
+    const supabase = getSupabase();
+    if (!supabase) return alert('Supabase is not connected.');
+    const estNo = (q.quote_number || q.estimate_no || '').trim();
+    if (!estNo) return alert('Quote number is required to push to Projects.');
+
+    const { data: existing } = await supabase
+      .from('lite_projects')
+      .select('id')
+      .eq('estimate_no', estNo)
+      .maybeSingle();
+    if (existing) {
+      setPushedEstimateNos((prev) => new Set([...prev, estNo]));
+      return alert(`Quote ${estNo} is already in Projects Lite.`);
+    }
+
+    const itemsArr = Array.isArray(q.items) ? q.items : [];
+    const grandTotal = Number(q.total || q.grand_total || 0);
+    const subtotal = Number(q.subtotal || itemsArr.reduce((s, it) => s + Number(it.total || it.amount || (Number(it.qty || 0) * Number(it.rate || 0))), 0));
+    const discount = Number(q.discount || 0);
+    const taxable = Math.max(0, subtotal - discount);
+    const gstAmount = Number(q.gst_amount || Math.max(0, grandTotal - taxable));
+
+    const { data: createdProj, error: pErr } = await supabase
+      .from('lite_projects')
+      .insert({
+        estimate_no: estNo,
+        project_name: `${q.client_name || 'Client'} — ${estNo}`,
+        client_name: q.client_name || 'Unnamed Client',
+        client_contact: q.contact_person || null,
+        client_email: q.client_email || null,
+        scope: q.reference || q.executive_summary || null,
+        subtotal,
+        discount,
+        taxable_value: taxable,
+        gst_amount: gstAmount,
+        grand_total: grandTotal || taxable + gstAmount,
+        status: 'Active',
+      })
+      .select()
+      .single();
+
+    if (pErr || !createdProj) {
+      return alert(`Failed to create project: ${pErr?.message || 'Unknown error'}`);
+    }
+
+    if (itemsArr.length > 0) {
+      const itemRows = itemsArr.map((it, idx) => {
+        const qty = Number(it.qty || 1);
+        const rate = Number(it.rate || 0);
+        const amt = Number(it.total || it.amount || qty * rate);
+        return {
+          project_id: createdProj.id,
+          category: it.category || 'General',
+          item_no: it.item_no || `Item ${String(idx + 1).padStart(2, '0')}`,
+          work_item: it.name || it.description || 'Work Item',
+          specifications: Array.isArray(it.specs) ? it.specs.join(', ') : (it.specs || it.our_offer || null),
+          qty,
+          unit: it.unit || 'nos',
+          client_rate: rate,
+          client_amount: amt,
+          status: 'Not Started',
+          pct_complete: 0,
+        };
+      });
+      await supabase.from('lite_project_items').insert(itemRows);
+    }
+
+    const schedule = Array.isArray(q.payment_schedule) ? q.payment_schedule : [];
+    if (schedule.length > 0) {
+      const baseTotal = grandTotal || taxable + gstAmount;
+      const msRows = schedule.map((m, idx) => {
+        const pct = Number(m.pct || 0);
+        return {
+          project_id: createdProj.id,
+          milestone_code: `M${idx + 1}`,
+          milestone_type: idx === 0 ? 'Advance' : idx === schedule.length - 1 ? 'Final' : 'Progress',
+          trigger_rule: m.milestone || `Milestone ${idx + 1}`,
+          pct_of_po: pct,
+          expected_amount: Math.round((baseTotal * pct) / 100),
+          received_amount: 0,
+          status: 'Pending',
+        };
+      });
+      await supabase.from('lite_project_milestones').insert(msRows);
+    }
+
+    setPushedEstimateNos((prev) => new Set([...prev, estNo]));
+    alert(`Pushed ${estNo} (${itemsArr.length} items, ${schedule.length} milestones) to Projects Lite!`);
+  };
+
   return (
     <div className="app-container">
       
@@ -4042,6 +4140,8 @@ Quote:
                 onDeleteQuote={handleDeleteQuote}
                 onCreateNewQuote={handleResetQuote}
                 onToggleStatus={handleToggleQuoteStatus}
+                onPushToProjects={handlePushToProjects}
+                pushedEstimateNos={pushedEstimateNos}
                 onViewSettings={() => openSettings('defaults')}
                 onViewClients={() => setActiveTab('clients')}
                 isAdmin={isAdmin}
