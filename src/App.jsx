@@ -2364,6 +2364,7 @@ Quote:
       {/* 1. FAR-LEFT VERTICAL NAVIGATION ICON BAR */}
       {!isPrinting && (
         <div className="sidebar-nav no-print" style={{ position: 'relative' }}>
+        <img src="/meaven-icon.jpg" alt="Meaven" style={{ width: '32px', height: '32px', borderRadius: '8px', objectFit: 'cover', marginBottom: '6px' }} />
         {/* Tab Switchers (AI is first) */}
         <div 
           onClick={() => navigateToTab('ai')}
@@ -2474,6 +2475,10 @@ Quote:
       {/* 2. SIDEBAR TAB PANEL (400px wide) */}
       {!isPrinting && (
         <div className="sidebar-panel no-print">
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: '#0b1015', padding: '10px 14px', borderRadius: '10px', marginBottom: '12px', border: '1px solid rgba(255,255,255,0.08)' }}>
+          <img src="/meaven-logo.png" alt="Meaven" style={{ height: '20px', width: 'auto', objectFit: 'contain' }} />
+          <span style={{ fontSize: '10px', fontFamily: 'monospace', color: '#818CF8', letterSpacing: '0.08em', textTransform: 'uppercase' }}>Quotes</span>
+        </div>
         
         {/* PANEL: AI ASSISTANT */}
         {activeTab === 'ai' && (
